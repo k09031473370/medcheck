@@ -38,6 +38,10 @@ def atena_of(name, last_year):
     key = norm(name)
     if key in last_year:
         return last_year[key]
+    # 去年は法人格を付けずに書いていた会社 (「社会福祉法人 ○○協議会」→「○○協議会」) も、去年の書き方に合わせる
+    for h in HOJIN + ["社会福祉法人", "医療法人", "特定非営利活動法人"]:
+        if key.startswith(h) and key[len(h):] in last_year:
+            return last_year[key[len(h):]]
     n = re.sub(r"[\s　]+", " ", str(name)).strip()
     for h in HOJIN:
         if n.startswith(h) and not n.startswith(h + " "):
@@ -86,7 +90,8 @@ def main(template, settings_path, out_path):
         if t["請求先"] in FIXED:
             title, atena = FIXED[t["請求先"]]
         else:
-            title, atena = t["宛名"], atena_of(t["宛名"], last_year)
+            # 「表記」があれば、宛名はそのとおりに書く (「御中」まで含めて書く)
+            title, atena = t["宛名"], (t.get("表記") or atena_of(t["宛名"], last_year))
         rows.append({"title": title, "atena": atena, "n": n, "amt": amt, "raw": t["宛名"]})
     diff = sum(r["amt"] for r in rows) - total
     adj = (cfg.get("端数調整") or "").strip()

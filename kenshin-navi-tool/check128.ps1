@@ -12,6 +12,7 @@
     3. ★※2 のコース (AA・C・D) で、便潜血のオプションが 0 円の人 (事業所ごと)。請求もれの候補
     4. コース B: 事業所ごとのコースの料金と、便潜血のオプションの付き方 (若年層 9,900 円 / 定期 12,430 円)
     5. 便潜血のオプションの登録 (M_OPTION)
+    6. 便潜血以外のオプション: 金額が事業所負担 (団体の欄) になっているか
 #>
 [CmdletBinding()]
 param(
@@ -151,6 +152,36 @@ ORDER BY 1, 6
     foreach ($r in $ops) { W ("    コース {0,-4} {1,-8} 個人 {2,6} / 団体 {3,6} / 追加削除 {4} / 事業所 {5} か所" -f [string]$r.CCD, [string]$r.KC, (S $r.A3), (S $r.A2), (S $r.AD), [int]$r.ND) }
     $ocols = @((Invoke-DbQuery $conn "SELECT COLUMN_NAME AS C FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'M_OPTION' ORDER BY ORDINAL_POSITION").Rows | ForEach-Object { [string]$_.C })
     W ('  M_OPTION の欄: ' + ($ocols -join ', '))
+
+    # ---- 6. 便潜血以外のオプション ----
+    W ''
+    W '--- 6. ★便潜血以外のオプション (料金明細の REN 2〜98): 金額がどの欄に入っているか ---'
+    W '  (決まり: 便潜血以外のオプションは、すべて事業所負担 = 団体の欄)'
+    W '  印: ★ = 健保・個人・代行の欄に金額がある / ☆ = 全部 0 円 / 無印 = 団体の欄だけ'
+    $oth = @((Invoke-DbQuery $conn @"
+SELECT $(V 's.COURSE_CD') AS CCD, $(V 'r.KOMOKU_CD') AS KC, $(V 'r.F_ADD_DEL') AS AD,
+       r.KENPO_RYOUKIN AS A1, r.DANTAI_RYOUKIN AS A2, r.KOJIN_RYOUKIN AS A3, r.DAIKOU_RYOUKIN AS A4, r.GOUKEI AS A5,
+       COUNT(*) AS N, COUNT(DISTINCT s.DANTAI_CD1) AS ND
+FROM T_KENSIN s JOIN T_RYOUKIN r ON r.PK_SEQ = s.PK_SEQ AND r.REN BETWEEN 2 AND 98
+WHERE $WHO AND LTRIM(RTRIM(r.KOMOKU_CD)) NOT IN ($BENSQL)
+GROUP BY $(V 's.COURSE_CD'), $(V 'r.KOMOKU_CD'), $(V 'r.F_ADD_DEL'), r.KENPO_RYOUKIN, r.DANTAI_RYOUKIN, r.KOJIN_RYOUKIN, r.DAIKOU_RYOUKIN, r.GOUKEI
+ORDER BY 2, 1, 4, 5
+"@ $PF).Rows)
+    $knm = @{}
+    foreach ($r in (Invoke-DbQuery $conn "SELECT LTRIM(RTRIM(KOMOKU_CD)) AS KC, MAX($(V 'MEISYO1')) AS NM FROM T_KOMOKU GROUP BY LTRIM(RTRIM(KOMOKU_CD))").Rows) { $knm[[string]$r.KC] = [string]$r.NM }
+    function Z($v) { if ($null -eq $v -or $v -is [DBNull]) { return [decimal]0 } else { return [decimal]$v } }
+    $nOk = 0; $nBad = 0; $nFree = 0; $sumBad = [decimal]0
+    if ($oth.Count -eq 0) { W '  便潜血以外のオプションはありません。' }
+    foreach ($r in $oth) {
+        $notDantai = (Z $r.A1) + (Z $r.A3) + (Z $r.A4)
+        $mark = '  '
+        if ($notDantai -ne 0) { $mark = '★'; $nBad += [int]$r.N; $sumBad += $notDantai * [int]$r.N }
+        elseif ((Z $r.A2) -eq 0 -and (Z $r.A5) -eq 0) { $mark = '☆'; $nFree += [int]$r.N }
+        else { $nOk += [int]$r.N }
+        $kc = [string]$r.KC
+        W ("  {0} {1,-4} {2,-8} {3,-22} 健保 {4,6} / 団体 {5,6} / 個人 {6,6} / 代行 {7,6} / 合計 {8,6}  × {9,3} 件 (事業所 {10})  追加削除 {11}" -f $mark, [string]$r.CCD, $kc, $(if ($knm.ContainsKey($kc)) { $knm[$kc] } else { '' }), (S $r.A1), (S $r.A2), (S $r.A3), (S $r.A4), (S $r.A5), [int]$r.N, [int]$r.ND, [string]$r.AD)
+    }
+    W ("  → 団体の欄だけ: {0} 件 / ★健保・個人・代行に金額あり: {1} 件 (その金額の合計 {2} 円) / ☆0 円: {3} 件" -f $nOk, $nBad, (S $sumBad), $nFree)
 }
 finally { $conn.Close() }
 
@@ -158,5 +189,6 @@ W ''
 W '=== 読み方 ==='
 W '  3 が、申込があったのに 0 円のままになっている便潜血の候補です (一覧表の ※2: 申込があれば別途請求)。'
 W '  4 で、はまゆう会の B が 9,900 円、ほかが 12,430 円になっているか、便なしの人に便潜血が付いていないかを見ます。'
+W '  6 の ★ は、事業所負担のはずのオプションが、健保・個人・代行の欄に入っているものです。☆ は 0 円のオプションです。'
 W '  ★氏名は出していません。このまま貼って大丈夫です。'
 Save-Out

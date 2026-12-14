@@ -12,6 +12,7 @@
     5. 今年の予約に実際に付いている検査項目 (T_KENSA): AA と A の違い
     6. AA に登録されているオプション (M_OPTION)
     7. 過去の AA の予約 (年ごと)
+    8. 前回値の引き継ぎ: 予約に健診種別が写してあるか (A・AA・C・D)
 #>
 [CmdletBinding()]
 param(
@@ -252,6 +253,36 @@ ORDER BY s.D_KENSIN, s.DANTAI_CD1, s.PK_SEQ
     foreach ($r in (Invoke-DbQuery $conn "SELECT LEFT($(V 's2.D_KENSIN'), 4) AS Y, SUM(CASE WHEN nj.DANTAI_CD1 IS NOT NULL THEN 1 ELSE 0 END) AS NJ, COUNT(*) AS N FROM T_KENSIN s2 LEFT JOIN ($NIIJIMA_D) nj ON nj.DANTAI_CD1 = s2.DANTAI_CD1 WHERE s2.F_TORIKESI = 0 AND $(V 's2.COURSE_CD') = @cc GROUP BY LEFT($(V 's2.D_KENSIN'), 4) ORDER BY 1" $PC).Rows) {
         W ("  {0}  新島の事業所 {1,5} 件 / 全体 {2,5} 件" -f [string]$r.Y, [int]$r.NJ, [int]$r.N)
     }
+
+    # ---- 8. 前回値の引き継ぎ ----
+    W ''
+    W '--- 8. 前回値の引き継ぎ: 予約 (T_KENSIN) に健診種別が写してあるか ---'
+    W '  (結果報告書の画面の「前回値の取得条件」に「同じ種別(親)」がある。C・D は登録の種別を 10 → 12 に直したので、'
+    W '   予約のほうに古い種別が残っていると、来年の結果票で今年の結果が前回値に出ないことがある)'
+    $sbCols = @((Invoke-DbQuery $conn "SELECT COLUMN_NAME AS C FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'T_KENSIN' AND COLUMN_NAME LIKE '%SYUBETU%' ORDER BY ORDINAL_POSITION").Rows | ForEach-Object { [string]$_.C })
+    if ($sbCols.Count -eq 0) {
+        W '  予約には種別の欄がありません。種別はコースの登録から引いているので、過去の予約も今の登録の種別で扱われます。'
+    }
+    else {
+        W ('  予約にある種別らしい欄: ' + ($sbCols -join ', '))
+        $cdLit = "'" + ((@($Code, $Compare, 'C', 'D') | Sort-Object -Unique) -join "','") + "'"
+        foreach ($sc in $sbCols) {
+            W ("  [{0}]  新島の事業所の予約 (取消を除く)。年 / コース / 値 / 件数" -f $sc)
+            foreach ($r in (Invoke-DbQuery $conn ("SELECT LEFT($(V 's2.D_KENSIN'), 4) AS Y, $(V 's2.COURSE_CD') AS CCD, {0} AS VAL, COUNT(*) AS N FROM T_KENSIN s2 JOIN ($NIIJIMA_D) nj ON nj.DANTAI_CD1 = s2.DANTAI_CD1 WHERE s2.F_TORIKESI = 0 AND $(V 's2.COURSE_CD') IN ($cdLit) GROUP BY LEFT($(V 's2.D_KENSIN'), 4), $(V 's2.COURSE_CD'), {0} ORDER BY 2, 1, 3" -f (V ('s2.[' + $sc + ']'))) (@{ f = $From; t = $To })).Rows) {
+                W ("    {0}  {1,-4} 値 {2,-6} {3,5} 件" -f [string]$r.Y, [string]$r.CCD, (S $r.VAL), [int]$r.N)
+            }
+        }
+    }
+    # 健診種別のマスタ (親の種別がどこに書いてあるか)
+    $mt = @((Invoke-DbQuery $conn "SELECT DISTINCT TABLE_NAME AS T FROM INFORMATION_SCHEMA.COLUMNS WHERE COLUMN_NAME LIKE '%SYUBETU%' AND TABLE_NAME LIKE 'M[_]%' AND TABLE_NAME IN (SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE') ORDER BY 1").Rows | ForEach-Object { [string]$_.T })
+    W ('  種別の欄があるマスタ: ' + $(if ($mt.Count -gt 0) { $mt -join ', ' } else { '(なし)' }))
+    foreach ($t1 in @($mt | Where-Object { $_ -like '*SYUBETU*' })) {
+        $dtm = Invoke-DbQuery $conn "SELECT TOP 61 * FROM [$t1]"
+        if ($dtm.Rows.Count -gt 60) { W ("  [{0}] 行が多いので省略" -f $t1); continue }
+        W ("  [{0}] の中身 ({1} 行)" -f $t1, $dtm.Rows.Count)
+        $mc = @($dtm.Columns | ForEach-Object { $_.ColumnName })
+        foreach ($r in $dtm.Rows) { W ('    ' + (($mc | Where-Object { (S $r.$_) -ne '(空)' } | ForEach-Object { '{0}={1}' -f $_, (S $r.$_) }) -join ', ')) }
+    }
 }
 finally { $conn.Close() }
 
@@ -260,5 +291,6 @@ W '=== 読み方 ==='
 W '  1・2 の「事業所によって値が違う欄」に ★ があれば、A・C・D のときと同じように、事業所で登録が食い違っています。'
 W '  3 の「中身の種類」が 1 種類なら、どの事業所でも同じ検査項目です。'
 W '  4 の料金明細は、REN 1 がコースの料金、REN 99 が合計です。2 のコースの料金と同じになっているかを見ます。'
+W '  8 で、予約の種別の値が年やコースで違っていれば、来年の結果票の前回値に影響するかを確かめます。'
 W '  ★氏名は出していません。このまま貼って大丈夫です。'
 Save-Out

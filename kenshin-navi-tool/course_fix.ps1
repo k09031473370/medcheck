@@ -11,7 +11,7 @@
   C・D (家族の特定健診) の 7,150 円は支払基金への請求なので、健保料金 0・代行料金 7,150)。上書きは手本の事業所自身にも当てる。
   健診種別は手本どおり (A 10 = 定期健診(巡回)、C・D 12 = 特定健診(巡回))。
   そろえる欄:
-    T_COURSE1 (事業所ごとのコース): MEISYO (コース名)・KENSIN_SYUBETU (健診種別)
+    T_COURSE1 (事業所ごとのコース): MEISYO (コース名)・KENSIN_SYUBETU (健診種別)・MEISYO_RYAKUSYO (略称)・TYOHYO (結果票の帳票)
     T_COURSE3 (事業所ごとのコースの料金): 記号と事業所の欄を除く全部 (健保・団体・個人・代行・その他の料金と上限)
   T_COURSE1 のほかの欄が手本と違っても、書き換えない (一覧に「参考」として出すだけ)。検査の中身 (T_COURSE2 など) には触らない。
   対象: -Dantai に書いた事業所 (カンマ区切り)、または -AllNiijima (期間に新島の受診者がいる事業所全部。手本と同じ登録のところは何もしない)。
@@ -29,6 +29,7 @@ param(
     [string]$Model = '0000000468',
     [string]$Check = '0000000508,0000000515',
     [string]$Override,
+    [string]$AlsoCols = 'MEISYO_RYAKUSYO,TYOHYO',   # T_COURSE1 で、名前・種別のほかに手本にそろえる欄 (略称・結果票の帳票。2026/12/14 試しで違いが見つかった)
     [string]$From = '2026/11/22',
     [string]$To = '2026/11/24',
     [int]$MaxUke = 999,
@@ -131,6 +132,8 @@ try {
     foreach ($c in ($T1COLS + $KEYS)) { if ($c1cols -notcontains $c) { throw "T_COURSE1 に $c の欄がありません" } }
     foreach ($c in $KEYS) { if ($c3cols -notcontains $c) { throw "T_COURSE3 に $c の欄がありません" } }
     $T3COLS = @($c3cols | Where-Object { $KEYS -notcontains $_ })
+    $T1COLS = @($T1COLS + @(Split-List $AlsoCols | Where-Object { $c1cols -contains $_ -and $T1COLS -notcontains $_ }))
+    Write-Host ('  コースの登録でそろえる欄: ' + ($T1COLS -join ', ')) -ForegroundColor DarkGray
 
     function Get-Reg([string]$dcd) {
         $res = @{}

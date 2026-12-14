@@ -12,14 +12,19 @@
 [CmdletBinding()]
 param(
     [string]$Folder = '\\KNSV\KenshinNavi\11_健康診断結果報告書',
-    [string]$Made = (Join-Path $PSScriptRoot '305_当院案内.xlsx'),
+    [string]$Made = '',
     [string]$Expect301 = '799b7c1c5a8a773ac48ebeeb312b767b5f4248913faf2ddfff8985b999009770',
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
 trap { Write-Host (" エラー: {0}" -f $_.Exception.Message) -ForegroundColor Red; break }
+# このファイルのあるフォルダ (param の中では $PSScriptRoot が空のことがあるので、ここで決める)
+$Here = $PSScriptRoot
+if (-not $Here) { $Here = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $Here) { $Here = (Get-Location).Path }
+if (-not $Made) { $Made = Join-Path $Here '305_当院案内.xlsx' }
 if (-not (Test-Path $Folder)) { throw "テンプレートのフォルダが見つかりません: $Folder" }
-if (-not (Test-Path $Made)) { throw "305_当院案内.xlsx が同じフォルダにありません: $PSScriptRoot" }
+if (-not (Test-Path $Made)) { throw "305_当院案内.xlsx が同じフォルダにありません: $Here" }
 $src = @(Get-ChildItem $Folder -Filter '301_*.xlsx' -File)
 if ($src.Count -ne 1) { throw "301 のテンプレートが 1 つに決まりません ($($src.Count) 個): $Folder" }
 $src = $src[0]
@@ -29,7 +34,7 @@ if ($exist.Count -gt 0) {
     # 10/20 に足した前の 305 (「医療生協」を「当院」にしただけのもの) が残っているとき。消さずに控えに移す
     Write-Host ' 前の 305 があります:' -ForegroundColor Yellow
     foreach ($e in $exist) { Write-Host ("   {0}  ({1})" -f $e.Name, $e.LastWriteTime) }
-    Write-Host '   これを控え (excel_tools\backup) に移して、新しい 305 に置き換えます。前の 305 を Excel で開いていたら、先に閉じてください。'
+    Write-Host '   これを控え (この道具のフォルダの backup) に移して、新しい 305 に置き換えます。前の 305 を Excel で開いていたら、先に閉じてください。'
     $moveOld = $exist
 }
 
@@ -50,7 +55,7 @@ Write-Host "   置く場所: $dest"
 $ans = Read-Host ' 置きますか？ (y で置く)'
 if ($ans -ne 'y') { Write-Host ' やめました。何も置いていません。'; return }
 if ($moveOld.Count -gt 0) {
-    $bkDir = Join-Path $PSScriptRoot 'backup'
+    $bkDir = Join-Path $Here 'backup'
     if (-not (Test-Path $bkDir)) { [void](New-Item -ItemType Directory -Path $bkDir) }
     foreach ($e in $moveOld) {
         $to = Join-Path $bkDir ('前の305_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '_' + $e.Name)

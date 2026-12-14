@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   - 同じフォルダの 305_当院案内.xlsx (301 をもとに作ったもの) を、301 と同じ名前の頭を 305 にして、最後に _当院 を付けて置く
-  - 元の 301 には触らない。305 が既にあれば何もしない (上書きしない)
+  - 元の 301 には触らない。前の 305 (10/20 に足したもの) があれば、消さずに backup に移してから置く
   - 301 が、305 を作ったときの 301 と同じかを確かめる (違えば知らせて止まる。健診ナビの更新などで 301 が変わったとき用)
   - y を押したときだけ置く
   - 消すときは、excel_tools の テンプレート305削除.bat (template_copy.ps1 -Undo 305)
@@ -24,7 +24,14 @@ $src = @(Get-ChildItem $Folder -Filter '301_*.xlsx' -File)
 if ($src.Count -ne 1) { throw "301 のテンプレートが 1 つに決まりません ($($src.Count) 個): $Folder" }
 $src = $src[0]
 $exist = @(Get-ChildItem $Folder -Filter '305_*.xlsx' -File)
-if ($exist.Count -gt 0) { throw "305 のテンプレートは既にあります: $($exist[0].Name)。先に テンプレート305削除.bat で消してから、もう一度実行してください" }
+$moveOld = @()
+if ($exist.Count -gt 0) {
+    # 10/20 に足した前の 305 (「医療生協」を「当院」にしただけのもの) が残っているとき。消さずに控えに移す
+    Write-Host ' 前の 305 があります:' -ForegroundColor Yellow
+    foreach ($e in $exist) { Write-Host ("   {0}  ({1})" -f $e.Name, $e.LastWriteTime) }
+    Write-Host '   これを控え (excel_tools\backup) に移して、新しい 305 に置き換えます。前の 305 を Excel で開いていたら、先に閉じてください。'
+    $moveOld = $exist
+}
 
 # 301 が、305 を作ったときと同じか (開いたまま・使用中でも読めるように共有で開く)
 $fs = [System.IO.File]::Open($src.FullName, 'Open', 'Read', 'ReadWrite')
@@ -42,6 +49,15 @@ Write-Host ' 裏面を当院の案内に入れ替えた 305 を足します (元
 Write-Host "   置く場所: $dest"
 $ans = Read-Host ' 置きますか？ (y で置く)'
 if ($ans -ne 'y') { Write-Host ' やめました。何も置いていません。'; return }
+if ($moveOld.Count -gt 0) {
+    $bkDir = Join-Path $PSScriptRoot 'backup'
+    if (-not (Test-Path $bkDir)) { [void](New-Item -ItemType Directory -Path $bkDir) }
+    foreach ($e in $moveOld) {
+        $to = Join-Path $bkDir ('前の305_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '_' + $e.Name)
+        Move-Item $e.FullName $to
+        Write-Host (" 前の 305 を控えに移しました: {0}" -f $to) -ForegroundColor DarkGray
+    }
+}
 if (Test-Path $dest) { throw "既にあります: $dest" }
 Copy-Item $Made $dest
 Write-Host " 置きました: $dest" -ForegroundColor Green

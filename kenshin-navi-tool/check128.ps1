@@ -246,6 +246,37 @@ ORDER BY 1, 2
         }
     }
     if ($nNoRes -eq 0) { W '    ありません。' }
+
+    # 上の候補の人を、氏名入りで out のファイルに出す (院内で確かめる用。画面とメモ帳には氏名を出さない)
+    $cand = @((Invoke-DbQuery $conn @"
+SELECT $(V 's.COURSE_CD') AS CCD, $(V 's.DANTAI_CD1') AS DCD, $(V 'd.MEISYO1') AS DNM, $(V 's.D_KENSIN') AS DK, s.UKE_NO_KENSA AS UKE,
+       LTRIM(RTRIM(ISNULL(g.KANJI_SIMEI, N''))) AS NAME, ISNULL(r1.GOUKEI, 0) AS CFEE,
+       CASE WHEN kr.PK_SEQ IS NOT NULL THEN 1 ELSE 0 END AS HASRES,
+       CASE WHEN ob.PK_SEQ IS NULL THEN -1 ELSE ob.AMT END AS AMT
+FROM T_KENSIN s
+     LEFT JOIN M_DANTAI d ON d.DANTAI_CD1 = s.DANTAI_CD1
+     LEFT JOIN T_KOJIN1 g ON g.KOJIN_ID = s.KOJIN_ID
+     LEFT JOIN T_RYOUKIN r1 ON r1.PK_SEQ = s.PK_SEQ AND r1.REN = 1
+     LEFT JOIN (SELECT DISTINCT k.PK_SEQ FROM T_KENSA k WHERE LTRIM(RTRIM(k.KOMOKU_CD)) IN ('069245', '069246') AND LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(100), k.KEKKA), N''))) <> N'') kr ON kr.PK_SEQ = s.PK_SEQ
+     LEFT JOIN (SELECT r.PK_SEQ, SUM(ISNULL(r.GOUKEI, 0)) AS AMT FROM T_RYOUKIN r WHERE r.REN BETWEEN 2 AND 98 AND LTRIM(RTRIM(r.KOMOKU_CD)) LIKE 'OP%' AND LTRIM(RTRIM(r.KOMOKU_CD)) IN ($BENSQL) GROUP BY r.PK_SEQ) ob ON ob.PK_SEQ = s.PK_SEQ
+WHERE $WHO
+ORDER BY s.DANTAI_CD1, s.D_KENSIN, s.UKE_NO_KENSA
+"@ $PF).Rows)
+    $named = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $cand) {
+        $ccd = [string]$r.CCD; $cfee = [decimal]$r.CFEE; $amt = [decimal]$r.AMT
+        $kind = ''
+        if ((($extraList -contains $ccd) -or ($ccd -eq 'B' -and $cfee -eq 9900)) -and [int]$r.HASRES -eq 1 -and $amt -le 0) { $kind = '請求もれの候補' }
+        elseif ((($ccd -eq 'A') -or ($ccd -eq 'F') -or ($ccd -eq 'B' -and $cfee -ne 9900)) -and $amt -gt 0) { $kind = '二重請求の候補' }
+        if ($kind -eq '') { continue }
+        $named.Add([pscustomobject]@{ '区分' = $kind; '事業所コード' = [string]$r.DCD; '事業所名' = [string]$r.DNM; '受診日' = [string]$r.DK; '受付番号' = [string]$r.UKE; '氏名' = [string]$r.NAME; 'コース' = $ccd; 'コースの料金' = $cfee; '便潜血の請求' = $(if ($amt -lt 0) { '行なし' } else { [string]$amt }) })
+    }
+    $OutDir = Join-Path $Here 'out'
+    if (-not (Test-Path $OutDir)) { [void](New-Item -ItemType Directory -Path $OutDir) }
+    $fileWho = Join-Path $OutDir ("便潜血_確かめる人_{0}.csv" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    $named | Export-Csv -Path $fileWho -NoTypeInformation -Encoding UTF8
+    W ''
+    W ("  上の候補 {0} 人の氏名入りの一覧 (院内だけ。チャットやメールに貼らない): {1}" -f $named.Count, $fileWho)
 }
 finally { $conn.Close() }
 

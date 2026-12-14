@@ -198,6 +198,7 @@ ORDER BY s.D_KENSIN, s.UKE_NO_KENSA
     $bk.Rows | Select-Object $bkCols | Export-Csv -Path (Join-Path $BackupDir ("T_RYOUKIN_{0}.csv" -f $stamp)) -NoTypeInformation -Encoding UTF8
     $undoFile = Join-Path $BackupDir ("ryoukin_fix_{0}.csv" -f $stamp)
     $undoRows = @(); $done = 0; $skipped = @()
+    Write-Host ("  書き込み中です ({0} 人)。終わるまで画面を閉じないでください..." -f $ok.Count) -ForegroundColor DarkGray
     foreach ($o in $ok) {
         $lock = Test-Locked $conn $o.PK
         if ($lock) { Write-Host ("  [とばしました] 受付番号 {0} は健診ナビで開かれています ({1})" -f $o.受付番号, $lock) -ForegroundColor Yellow; $skipped += $o.受付番号; continue }
@@ -216,6 +217,7 @@ ORDER BY s.D_KENSIN, s.UKE_NO_KENSA
             }
             $tran.Commit()
             $done++
+            if ($done % 20 -eq 0) { Write-Host ("  {0} / {1} 人 書きました..." -f $done, $ok.Count) -ForegroundColor DarkGray }
         } catch { $tran.Rollback(); throw }
     }
     if ($undoRows.Count -gt 0) { $undoRows | Select-Object PK_SEQ, REN, 受付番号, 受診日, 氏名, 前の健保料金, 前の団体料金, 前の合計, 新しい健保料金, 新しい団体料金, 新しい合計 | Export-Csv -Path $undoFile -NoTypeInformation -Encoding UTF8 }

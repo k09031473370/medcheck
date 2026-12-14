@@ -1,0 +1,7 @@
+﻿Code,Column,Value
+# コースの料金の登録 (T_COURSE3) で、手本の事業所より優先する値 (2026/12/14 業務判断)
+# C・D (家族の特定健診) の 7150 円は支払基金への請求なので、健保料金は 0、代行料金を 7150 にする
+C,KENPO_RYOUKIN,0
+C,DAIKOU_RYOUKIN,7150
+D,KENPO_RYOUKIN,0
+D,DAIKOU_RYOUKIN,7150

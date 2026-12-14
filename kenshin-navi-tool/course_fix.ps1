@@ -7,6 +7,9 @@
   予約とコースは記号 (A・C・D) だけで結び付いているので (check126)、名前を変えても過去の予約・結果はそのまま引き継がれる。
   ★健診ナビのマスタ (T_COURSE1・T_COURSE3) を書き換える。ふだんは道具で書かない表なので、この道具に限った例外 (2026/12/14 了承)。
   そろえる手本: -Model の事業所 (既定 0000000468 八丈万有 新島ストア)。ほかの正しく登録された事業所 (-Check) と食い違えば止まる。
+  ただし料金は form\course_niijima_2026.csv の「上書き」を手本より優先する (2026/12/14 業務判断:
+  C・D (家族の特定健診) の 7,150 円は支払基金への請求なので、健保料金 0・代行料金 7,150)。上書きは手本の事業所自身にも当てる。
+  健診種別は手本どおり (A 10 = 定期健診(巡回)、C・D 12 = 特定健診(巡回))。
   そろえる欄:
     T_COURSE1 (事業所ごとのコース): MEISYO (コース名)・KENSIN_SYUBETU (健診種別)
     T_COURSE3 (事業所ごとのコースの料金): 記号と事業所の欄を除く全部 (健保・団体・個人・代行・その他の料金と上限)
@@ -25,6 +28,7 @@ param(
     [string]$Codes = 'A,C,D',
     [string]$Model = '0000000468',
     [string]$Check = '0000000508,0000000515',
+    [string]$Override,
     [string]$From = '2026/11/22',
     [string]$To = '2026/11/24',
     [int]$MaxUke = 999,
@@ -154,11 +158,29 @@ try {
         }
     }
 
+    # ---- 料金の上書き ----
+    if (-not $Override) { $Override = Join-Path $PSScriptRoot 'form\course_niijima_2026.csv' }
+    $target3 = @{}
+    foreach ($c in $codeList) { $target3[$c] = @{}; foreach ($col in $T3COLS) { $target3[$c][$col] = RawV $mReg[$c].C3[0].$col } }
+    if (Test-Path $Override) {
+        foreach ($o in (Import-Csv -Path $Override -Encoding UTF8 | Where-Object { ([string]$_.Code).Trim() -ne '' -and -not ([string]$_.Code).StartsWith('#') })) {
+            $oc = ([string]$o.Code).Trim().ToUpper(); $ocol = ([string]$o.Column).Trim(); $ov = ([string]$o.Value).Trim()
+            if (-not $target3.ContainsKey($oc)) { continue }
+            if ($T3COLS -notcontains $ocol) { throw "上書きの表の欄 $ocol は T_COURSE3 にありません: $Override" }
+            if ($ov -notmatch '^-?\d+(\.\d+)?$' -and $ov -ne '<NULL>') { throw "上書きの表の値 $ov は数字ではありません: $Override" }
+            $target3[$oc][$ocol] = $ov
+        }
+        Write-Host ("  料金の上書き: {0}" -f $Override) -ForegroundColor DarkGray
+    } else { Write-Host ("  料金の上書きの表がありません (手本の料金をそのまま使います): {0}" -f $Override) -ForegroundColor Yellow }
+    foreach ($c in $codeList) {
+        Write-Host ("  {0} の料金 (そろえる先): {1}" -f $c, (($T3COLS | Where-Object { $target3[$c][$_] -ne '0' -and $target3[$c][$_] -ne '<NULL>' } | ForEach-Object { '{0}={1}' -f $_, $target3[$c][$_] }) -join ', ')) -ForegroundColor DarkGray
+    }
+
     # ---- 対象の事業所 ----
     if ($AllNiijima) {
         $dList = @((Invoke-DbQuery $conn "SELECT DISTINCT LTRIM(RTRIM(s.DANTAI_CD1)) AS D FROM T_KENSIN s WHERE s.F_TORIKESI = 0 AND s.D_KENSIN BETWEEN @f AND @t AND ISNULL(s.UKE_NO_KENSA, 0) BETWEEN 1 AND $MaxUke ORDER BY 1" @{ f = $From; t = $To }).Rows | ForEach-Object { [string]$_.D })
     } else { $dList = @(Split-List $Dantai) }
-    $dList = @($dList | Where-Object { $_ -ne $Model })
+    # 手本の事業所も対象にする (上書きの料金を当てるため。名前・種別は手本そのものなので変わらない)
     if ($dList.Count -eq 0) { throw '直す事業所がありません' }
     $dName = @{}
     foreach ($r in (Invoke-DbQuery $conn ("SELECT LTRIM(RTRIM(DANTAI_CD1)) AS D, LTRIM(RTRIM(ISNULL(MEISYO1,''))) AS N FROM M_DANTAI WHERE DANTAI_CD1 IN ('" + (($dList | ForEach-Object { $_ -replace "'", "''" }) -join "','") + "')")).Rows) { $dName[[string]$r.D] = [string]$r.N }
@@ -183,8 +205,8 @@ try {
             foreach ($col in $T1COLS) { $ex1[$col] = RawV $r1.$col; if ((RawV $r1.$col) -ne (RawV $m1.$col)) { $ch1[$col] = RawV $m1.$col } }
             $ch3 = @{}; $ex3 = @{}
             if ($reg[$c].C3.Count -eq 1) {
-                $r3 = $reg[$c].C3[0]; $m3 = $mReg[$c].C3[0]
-                foreach ($col in $T3COLS) { $ex3[$col] = RawV $r3.$col; if ((RawV $r3.$col) -ne (RawV $m3.$col)) { $ch3[$col] = RawV $m3.$col } }
+                $r3 = $reg[$c].C3[0]
+                foreach ($col in $T3COLS) { $ex3[$col] = RawV $r3.$col; if ((RawV $r3.$col) -ne $target3[$c][$col]) { $ch3[$col] = $target3[$c][$col] } }
             } else { Write-Host ("   {0}: 料金の登録 (T_COURSE3) がありません。料金はそろえません" -f $c) -ForegroundColor Yellow }
             # 参考: T_COURSE1 のほかの欄で手本と違うもの (書き換えない)
             $other = @($c1cols | Where-Object { ($T1COLS + $KEYS) -notcontains $_ -and (RawV $r1.$_) -ne (RawV $m1.$_) })

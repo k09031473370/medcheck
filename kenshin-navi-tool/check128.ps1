@@ -13,6 +13,7 @@
     4. コース B: 事業所ごとのコースの料金と、便潜血のオプションの付き方 (若年層 9,900 円 / 定期 12,430 円)
     5. 便潜血のオプションの登録 (M_OPTION)
     6. 便潜血以外のオプション: 金額が事業所負担 (団体の欄) になっているか
+    7. 便潜血の結果が入っている人と、便潜血の請求の突き合わせ (請求もれ・二重請求の候補)
 #>
 [CmdletBinding()]
 param(
@@ -182,6 +183,69 @@ ORDER BY 2, 1, 4, 5
         W ("  {0} {1,-4} {2,-8} {3,-22} 健保 {4,6} / 団体 {5,6} / 個人 {6,6} / 代行 {7,6} / 合計 {8,6}  × {9,3} 件 (事業所 {10})  追加削除 {11}" -f $mark, [string]$r.CCD, $kc, $(if ($knm.ContainsKey($kc)) { $knm[$kc] } else { '' }), (S $r.A1), (S $r.A2), (S $r.A3), (S $r.A4), (S $r.A5), [int]$r.N, [int]$r.ND, [string]$r.AD)
     }
     W ("  → 団体の欄だけ: {0} 件 / ★健保・個人・代行に金額あり: {1} 件 (その金額の合計 {2} 円) / ☆0 円: {3} 件" -f $nOk, $nBad, (S $sumBad), $nFree)
+
+    # ---- 7. 便潜血を実際に出した人と、請求の突き合わせ ----
+    W ''
+    W '--- 7. ★便潜血の結果が入っている人と、便潜血の請求 (全コース) ---'
+    W '  結果 = 便潜血1回目・2回目 (069245・069246) のどちらかに結果が入っている / 枠 = その検査の枠が予約に付いている'
+    W '  請求 = 料金明細の便潜血のオプション (OP0009 など) の合計。「行なし」はオプションの行そのものがない'
+    $mx = @((Invoke-DbQuery $conn @"
+SELECT $(V 's.COURSE_CD') AS CCD, $(V 's.DANTAI_CD1') AS DCD, $(V 'd.MEISYO1') AS DNM, ISNULL(r1.GOUKEI, 0) AS CFEE,
+       CASE WHEN kr.PK_SEQ IS NOT NULL THEN 1 ELSE 0 END AS HASRES,
+       CASE WHEN kf.PK_SEQ IS NOT NULL THEN 1 ELSE 0 END AS HASFRM,
+       CASE WHEN ob.PK_SEQ IS NULL THEN -1 ELSE ob.AMT END AS AMT,
+       COUNT(*) AS N
+FROM T_KENSIN s
+     LEFT JOIN M_DANTAI d ON d.DANTAI_CD1 = s.DANTAI_CD1
+     LEFT JOIN T_RYOUKIN r1 ON r1.PK_SEQ = s.PK_SEQ AND r1.REN = 1
+     LEFT JOIN (SELECT DISTINCT k.PK_SEQ FROM T_KENSA k WHERE LTRIM(RTRIM(k.KOMOKU_CD)) IN ('069245', '069246') AND LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(100), k.KEKKA), N''))) <> N'') kr ON kr.PK_SEQ = s.PK_SEQ
+     LEFT JOIN (SELECT DISTINCT k.PK_SEQ FROM T_KENSA k WHERE LTRIM(RTRIM(k.KOMOKU_CD)) IN ('069245', '069246')) kf ON kf.PK_SEQ = s.PK_SEQ
+     LEFT JOIN (SELECT r.PK_SEQ, SUM(ISNULL(r.GOUKEI, 0)) AS AMT FROM T_RYOUKIN r WHERE r.REN BETWEEN 2 AND 98 AND LTRIM(RTRIM(r.KOMOKU_CD)) LIKE 'OP%' AND LTRIM(RTRIM(r.KOMOKU_CD)) IN ($BENSQL) GROUP BY r.PK_SEQ) ob ON ob.PK_SEQ = s.PK_SEQ
+WHERE $WHO
+GROUP BY $(V 's.COURSE_CD'), $(V 's.DANTAI_CD1'), $(V 'd.MEISYO1'), ISNULL(r1.GOUKEI, 0),
+         CASE WHEN kr.PK_SEQ IS NOT NULL THEN 1 ELSE 0 END, CASE WHEN kf.PK_SEQ IS NOT NULL THEN 1 ELSE 0 END, CASE WHEN ob.PK_SEQ IS NULL THEN -1 ELSE ob.AMT END
+ORDER BY 1, 2
+"@ $PF).Rows)
+    function AmtText($v) { $x = [decimal]$v; if ($x -lt 0) { return '行なし' } else { return ((S $x) + ' 円') } }
+    W '  [コースごと]  結果あり / 結果なし(枠あり) / 枠なし  ×  請求'
+    foreach ($g in ($mx | Group-Object CCD | Sort-Object Name)) {
+        $parts = @($g.Group | Group-Object { '{0}|{1}|{2}' -f [int]$_.HASRES, [int]$_.HASFRM, [decimal]$_.AMT } | Sort-Object Name -Descending | ForEach-Object {
+            $f = $_.Group[0]; $n = 0; foreach ($x in $_.Group) { $n += [int]$x.N }
+            $st = $(if ([int]$f.HASRES -eq 1) { '結果あり' } elseif ([int]$f.HASFRM -eq 1) { '結果なし(枠あり)' } else { '枠なし' })
+            '{0}・請求 {1}: {2} 人' -f $st, (AmtText $f.AMT), $n
+        })
+        W ("    {0,-4} {1}" -f $g.Name, ($parts -join ' / '))
+    }
+    W '  [請求もれの候補]  便潜血の結果が入っているのに、便潜血の請求が 0 円か行なし (コースの料金に便潜血が入っていないコース)'
+    W ("    対象: {0}、および B のうちコースの料金が 9,900 円 (便なしの料金) の人" -f ($extraList -join '・'))
+    $nMiss = 0
+    foreach ($r in $mx) {
+        $isExtra = (($extraList -contains [string]$r.CCD) -or ([string]$r.CCD -eq 'B' -and [decimal]$r.CFEE -eq 9900))
+        if ($isExtra -and [int]$r.HASRES -eq 1 -and [decimal]$r.AMT -le 0) {
+            $nMiss += [int]$r.N
+            W ("    ★ {0,-4} {1,-10} {2,3} 人  請求 {3}  コースの料金 {4}  {5}" -f [string]$r.CCD, [string]$r.DCD, [int]$r.N, (AmtText $r.AMT), (S ([decimal]$r.CFEE)), [string]$r.DNM)
+        }
+    }
+    W ("    → {0} 人 / 1 人 {1} 円とすると {2} 円" -f $nMiss, (S $Price), (S ([decimal]$nMiss * $Price)))
+    W '  [二重請求の候補]  コースの料金に便潜血が入っているコース (A、B の 12,430 円、F) なのに、便潜血のオプションに金額がある'
+    $nDup = 0
+    foreach ($r in $mx) {
+        $incl = (([string]$r.CCD -eq 'A') -or ([string]$r.CCD -eq 'F') -or ([string]$r.CCD -eq 'B' -and [decimal]$r.CFEE -ne 9900))
+        if ($incl -and [decimal]$r.AMT -gt 0) {
+            $nDup += [int]$r.N
+            W ("    ★ {0,-4} {1,-10} {2,3} 人  請求 {3}  コースの料金 {4}  {5}" -f [string]$r.CCD, [string]$r.DCD, [int]$r.N, (AmtText $r.AMT), (S ([decimal]$r.CFEE)), [string]$r.DNM)
+        }
+    }
+    if ($nDup -eq 0) { W '    ありません。' }
+    W '  [出していないのに請求の候補]  便潜血の請求に金額があるのに、結果が入っていない (結果の入力がまだのこともある)'
+    $nNoRes = 0
+    foreach ($r in $mx) {
+        if ([decimal]$r.AMT -gt 0 -and [int]$r.HASRES -eq 0) {
+            $nNoRes += [int]$r.N
+            W ("    ☆ {0,-4} {1,-10} {2,3} 人  請求 {3}  {4}  {5}" -f [string]$r.CCD, [string]$r.DCD, [int]$r.N, (AmtText $r.AMT), $(if ([int]$r.HASFRM -eq 1) { '枠あり' } else { '枠なし' }), [string]$r.DNM)
+        }
+    }
+    if ($nNoRes -eq 0) { W '    ありません。' }
 }
 finally { $conn.Close() }
 

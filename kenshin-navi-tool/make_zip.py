@@ -15,11 +15,12 @@ _orig = zipfile.ZipInfo._encodeFilenameFlags
 
 
 def _encode_cp932(self):
+    # 新しい Python は flag_bits に UTF-8 の印 (0x800) を先に立てていることがあるので、ここで下ろす
     try:
-        return self.filename.encode('ascii'), self.flag_bits
+        return self.filename.encode('ascii'), self.flag_bits & ~0x800
     except UnicodeEncodeError:
         try:
-            return self.filename.encode('cp932'), self.flag_bits
+            return self.filename.encode('cp932'), self.flag_bits & ~0x800
         except UnicodeEncodeError:
             return _orig(self)
 

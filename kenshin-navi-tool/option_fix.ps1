@@ -12,6 +12,9 @@
     事業所負担    直したあとの事業所負担 (団体料金) の金額。外すときは 0
     メモ          覚え書き (読むだけ)
   氏名は書かない (受診日と受付番号で人を決める)。# で始まる行は読まない。Excel で保存した表 (Shift-JIS) も読める。
+  -Clip を付けると、表をファイルからではなく「コピーした内容」(クリップボード) から読む (オプション料金を直す_コピーから.bat)。
+    チャットの返事にある指示の表をコピーして bat を押すだけで済むので、ファイルを置く手間がない。
+    見出しの行 (受診日 で始まる行) より前の行と、``` の行は読まない。コピーした内容は backup\指示_<日時>.csv に残す。
   直すところ:
     ・そのオプションの行の 団体料金 と 合計 (差の分だけ)
     ・連番 99 (合計の行) の 団体料金 と 合計 (その人の差の合計だけ)
@@ -27,12 +30,14 @@
   元に戻すときは -Undo ask (オプション料金_元に戻す.bat)。
   例:
     option_fix.ps1                 (プレビュー → y)
+    option_fix.ps1 -Clip           (コピーした表を読む。プレビュー → y)
     option_fix.ps1 -PreviewOnly
     option_fix.ps1 -Undo ask
 #>
 [CmdletBinding()]
 param(
     [string]$File,
+    [switch]$Clip,
     [switch]$PreviewOnly,
     [string]$Undo,
     [string]$ConnFile = '\\KNSV\KenshinNavi\SQLSV\SQLServerConnect.txt',
@@ -101,18 +106,34 @@ if ($Undo) {
 # ============================================================
 # 指示の表を読む
 # ============================================================
-if (-not $File) { $File = Join-Path $Here 'オプション料金の指示.csv' }
-if (-not (Test-Path $File)) { throw "指示の表がありません: $File" }
-$bytes = [System.IO.File]::ReadAllBytes($File)
 $text = $null
-if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $text = [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3) }
-else {
-    try { $text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes) }
-    catch { $text = [System.Text.Encoding]::GetEncoding(932).GetString($bytes) }   # Excel で保存した表
+if ($Clip) {
+    $text = [string](Get-Clipboard -Raw)
+    if (-not $text -or $text -notmatch '受診日') { throw 'コピーした中に指示の表がありません。返事の中の指示の表を「コピー」してから、もう一度押してください。' }
+    $srcName = 'コピーした内容'
 }
-$csvLines = @($text -split "`r?`n" | Where-Object { $_.Trim() -ne '' -and -not $_.TrimStart().StartsWith('#') })
-if ($csvLines.Count -lt 2) { throw "指示の表に行がありません: $File" }
-$raw = @($csvLines | ConvertFrom-Csv)
+else {
+    if (-not $File) { $File = Join-Path $Here 'オプション料金の指示.csv' }
+    if (-not (Test-Path $File)) { throw "指示の表がありません: $File" }
+    $bytes = [System.IO.File]::ReadAllBytes($File)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $text = [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3) }
+    else {
+        try { $text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes) }
+        catch { $text = [System.Text.Encoding]::GetEncoding(932).GetString($bytes) }   # Excel で保存した表
+    }
+    $srcName = Split-Path -Leaf $File
+}
+$csvLines = @($text -split "`r?`n" | ForEach-Object { $_.Trim().TrimStart([char]0xFEFF) } | Where-Object { $_ -ne '' -and -not $_.StartsWith('#') -and -not $_.StartsWith('```') })
+# 見出しの行 (受診日 で始まる行) より前は読まない
+$headAt = -1
+for ($i = 0; $i -lt $csvLines.Count; $i++) { if ($csvLines[$i].StartsWith('受診日')) { $headAt = $i; break } }
+if ($headAt -lt 0) { throw '指示の表に見出しの行 (受診日,受付番号,オプションCD,事業所負担,メモ) がありません。' }
+$csvLines = @($csvLines[$headAt..($csvLines.Count - 1)])
+if ($csvLines.Count -lt 2) { throw '指示の表に、見出しの下の行がありません。' }
+# 表のままコピーするとタブ区切りになるので、どちらでも読む
+$delim = $(if ($csvLines[0] -notmatch ',' -and $csvLines[0] -match "`t") { "`t" } else { ',' })
+$csvLines[0] = ($csvLines[0] -replace ('\s*' + [regex]::Escape($delim) + '\s*'), $delim)
+$raw = @($csvLines | ConvertFrom-Csv -Delimiter $delim)
 foreach ($h in @('受診日', '受付番号', 'オプションCD', '事業所負担')) { if (-not ($raw[0].PSObject.Properties.Name -contains $h)) { throw "指示の表に「$h」の列がありません (1 行目の見出し: 受診日,受付番号,オプションCD,事業所負担,メモ)" } }
 $hasMemo = $raw[0].PSObject.Properties.Name -contains 'メモ'
 
@@ -130,13 +151,13 @@ foreach ($x in $raw) {
     if ($o.状態 -eq '') { $o.NEWV = [decimal]$amt }
     $orders += $o
 }
-if ($orders.Count -eq 0) { throw "指示の表に行がありません: $File" }
+if ($orders.Count -eq 0) { throw '指示の表に行がありません。' }
 $dup = @($orders | Where-Object { $_.状態 -eq '' } | Group-Object { '{0}|{1}|{2}' -f $_.受診日, $_.受付番号, (NoZero $_.オプションCD) } | Where-Object { $_.Count -gt 1 })
 if ($dup.Count -gt 0) { throw ("指示の表に、同じ人の同じオプションが 2 行以上あります: {0}" -f (($dup | ForEach-Object { $_.Name -replace '\|', ' / ' }) -join '、')) }
 
 Write-Host ''
 Write-Host ('=' * 76) -ForegroundColor Cyan
-Write-Host (" オプションの料金を直す  (指示の表: {0} / {1} 行)" -f (Split-Path -Leaf $File), $orders.Count) -ForegroundColor Cyan
+Write-Host (" オプションの料金を直す  (指示の表: {0} / {1} 行)" -f $srcName, $orders.Count) -ForegroundColor Cyan
 Write-Host ('=' * 76) -ForegroundColor Cyan
 Write-Host '  ★この画面には氏名を出していません。事業所名とコースで確かめてください。'
 
@@ -210,6 +231,7 @@ WHERE s.F_TORIKESI = 0 AND s.D_KENSIN = @d AND s.UKE_NO_KENSA = @u
     $ok = @($orders | Where-Object { $_.状態 -eq 'OK' })
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
     $listFile = Join-Path $OutDir ("オプション料金の直し_{0}_確認.csv" -f $stamp)
+    if ($Clip) { $csvLines | Set-Content -Path (Join-Path $BackupDir ("指示_{0}.csv" -f $stamp)) -Encoding UTF8 }
     $orders | Select-Object 行, 受診日, 受付番号, 氏名, 事業所名, コース, オプションCD, オプション名, 前の団体, 新しい団体, 状態, メモ | Export-Csv -Path $listFile -NoTypeInformation -Encoding UTF8
 
     Write-Host ''

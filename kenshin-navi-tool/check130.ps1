@@ -133,9 +133,9 @@ ORDER BY s.UKE_NO_KENSA
 
     # ---- 3. 空のところがある人 ----
     W ''
-    W '--- 3. 表面に空のところがある人 (氏名なし)。問診・身長体重・血圧のどれかが「空」か「一部」の人 ---'
+    W '--- 3. 表面に空のところがある人 (氏名なし)。問診・身長体重・血圧・尿・自覚症状のどれかが「空」か「一部」の人 ---'
     foreach ($d in @($njDates + $otDates)) {
-        $bad = @($all | Where-Object { $_.D -eq $d -and (@('空', '一部') -contains (Kind $_.M) -or @('空', '一部') -contains (Kind $_.H) -or @('空', '一部') -contains (Kind $_.B)) })
+        $bad = @($all | Where-Object { $_.D -eq $d -and (@('空', '一部') -contains (Kind $_.M) -or @('空', '一部') -contains (Kind $_.H) -or @('空', '一部') -contains (Kind $_.B) -or @('空', '一部') -contains (Kind $_.U) -or @('空', '一部') -contains (Kind $_.J)) })
         W ("  [{0}] {1} 人" -f $d, $bad.Count)
         foreach ($p in ($bad | Select-Object -First $MaxList)) {
             W ("      受付 {0,4}  {1,-4} 問診 {2} / 身長体重 {3} / 血圧 {4} / 尿 {5} / 自覚症状 {6} / 既往歴 {7}  {8}" -f $p.UK, $p.CCD, $p.M, $p.H, $p.B, $p.U, $p.J, $(if ($p.KR -gt 0) { '病名あり' } elseif ($p.KN -gt 0) { 'なしだけ' } else { '行なし' }), $p.DNM)

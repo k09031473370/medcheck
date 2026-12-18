@@ -135,7 +135,7 @@ foreach ($o in $orow) {
     $optByPk[$pk][$kc] += (N0 $o.AMT)
     if (-not $optName.ContainsKey($kc)) { $optName[$kc] = $(if ($OPNAME.ContainsKey($kc)) { $OPNAME[$kc] } else { (T0 $o.KNM) }) }
 }
-$NAV = @{}; $navDup = @(); $navNoUke = @()
+$NAV = @{}; $navDup = @(); $navNoUke = @(); $navInnai = 0
 foreach ($r in $rows) {
     $uk = [int](N0 $r.UK)
     $pk = [string]$r.PK
@@ -145,7 +145,8 @@ foreach ($r in $rows) {
         TK = (N0 $r.TK); TD = (N0 $r.TD); TJ = (N0 $r.TJ); TX = (N0 $r.TX)
         Opt = $(if ($optByPk.ContainsKey($pk)) { $optByPk[$pk] } else { @{} })
     }
-    if ($uk -lt 1 -or $uk -gt $MaxUke) { $navNoUke += $p; continue }
+    if ($uk -gt $MaxUke) { $navInnai++; continue }
+    if ($uk -lt 1) { $navNoUke += $p; continue }
     if ($NAV.ContainsKey($uk)) { $navDup += $uk; continue }
     $NAV[$uk] = $p
 }
@@ -292,6 +293,7 @@ foreach ($g in ($navNoUke | Group-Object DNM | Sort-Object Name)) {
     $amt = [decimal]0; foreach ($p in $g.Group) { $amt += ($p.TK + $p.TD + $p.TJ + $p.TX) }
     W ("      {0,3} 件  料金明細の合計 {1,9} 円   {2}{3}" -f $g.Count, (Yen $amt), $g.Name, $(if ($amt -gt 0) { '  ★請求が残っている' } else { '' }))
 }
+W ("  (同じ日に、受付番号が {0} より大きい人 = 院内の受診者が {1} 人います。新島の人ではないので、比べていません)" -f $MaxUke, $navInnai)
 
 W ''
 W '=== 読み方 ==='

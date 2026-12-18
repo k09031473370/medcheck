@@ -17,6 +17,8 @@
   足し方:
     ・同じオプションがもう付いている人の料金明細の行を「手本」にして、形 (追加削除の印・摘要・事業所とコースの欄の入れ方) をまねる。
       金額は、団体料金と合計 = 指示の金額、ほか (健保・個人・代行・その他) = 0。
+    ・同じオプションの行がだれにも無いとき (2026/12/18 追加): ほかの OP オプションの行 (金額が入っているもの) の形を借りる。
+      オプションの記号だけ指示のものにする。借りた行の形が 1 つに決まらなければ書かない。プレビューに「形を借ります」と出る。
     ・連番は、その人の 99 より前のいちばん大きい連番 + 1。
     ・連番 99 (合計の行) の 団体料金 と 合計 に、足した金額を足す。
   触らないもの: 検査の枠と結果 (T_KENSA)、コースの行 (連番 1)、ほかのオプションの行、オプションの登録 (M_OPTION)。
@@ -24,7 +26,7 @@
     ・受診日と受付番号に合う予約が 1 つに決まらない / そのオプションの行がもうある (金額を直すなら option_fix)
     ・連番 99 が無い / 連番 99 がほかの連番の合計と合っていない
     ・伝票番号か領収日が入っている / 請求の表 (T_SEIKYU1) に行がある / 健診ナビの画面で開かれている
-    ・手本にできる行がない / 手本の行の形が 1 つに決まらない
+    ・手本にできる行がない (借りられる OP オプションの行もない) / 手本の行の形が 1 つに決まらない
   プレビュー → y で書く。書く前に、対象の人の料金明細を backup\T_RYOUKIN_<日時>.csv に残し、足した行を backup\option_add_<日時>.csv に残す。
   画面には氏名を出さない。氏名入りの一覧は out\オプションの行を足す_<日時>_確認.csv (院内だけ)。
   元に戻すときは -Undo ask (オプションの行_元に戻す.bat)。足した行が足したときのままなら消して、合計の行から引く。
@@ -239,13 +241,19 @@ WHERE s.F_TORIKESI = 0 AND s.D_KENSIN = @d AND s.UKE_NO_KENSA = @u
 
     # 手本にする行: 同じ期間の予約で、同じオプションがもう付いている料金明細の行
     $live = @($orders | Where-Object { $_.状態 -eq '' })
-    $cands = @{}; $shapeNote = @{}
+    $cands = @{}; $shapeNote = @{}; $borrowed = @{}
     if ($live.Count -gt 0) {
         $dFrom = @($live | ForEach-Object { $_.受診日 } | Sort-Object)[0]; $dTo = @($live | ForEach-Object { $_.受診日 } | Sort-Object)[-1]
         foreach ($kc in @($live | ForEach-Object { $_.オプションCD } | Sort-Object -Unique)) {
             $list = @()
+            $borrow = $false
+            $cntSame = [int](Invoke-DbQuery $conn "SELECT COUNT(*) AS N FROM T_RYOUKIN r JOIN T_KENSIN s ON s.PK_SEQ = r.PK_SEQ WHERE s.F_TORIKESI = 0 AND s.D_KENSIN BETWEEN @f AND @t AND r.REN BETWEEN 2 AND 98 AND UPPER(LTRIM(RTRIM(r.KOMOKU_CD))) = @kc AND LTRIM(RTRIM(ISNULL(r.DENPYOU_BANGO,''))) = '' AND LTRIM(RTRIM(ISNULL(r.D_RYOUSYUU,''))) = ''" @{ f = $dFrom; t = $dTo; kc = $kc }).Rows[0].N
+            # 同じオプションの行がだれにも無いときは、ほかの OP オプションの行 (金額が入っているもの) の形を借りる
+            if ($cntSame -eq 0) { $borrow = $true }
+            $pick = $(if ($borrow) { "UPPER(LTRIM(RTRIM(r.KOMOKU_CD))) LIKE 'OP%' AND ISNULL(r.GOUKEI,0) > 0 AND @kc = @kc" } else { 'UPPER(LTRIM(RTRIM(r.KOMOKU_CD))) = @kc' })
+            $borrowed[$kc] = $borrow
             foreach ($m in (Invoke-DbQuery $conn @"
-SELECT r.PK_SEQ AS MPK, r.REN AS MREN, r.F_ADD_DEL AS FAD, r.TEKIYOU AS TEK,
+SELECT r.PK_SEQ AS MPK, r.REN AS MREN, r.F_ADD_DEL AS FAD, r.TEKIYOU AS TEK, UPPER(LTRIM(RTRIM(r.KOMOKU_CD))) AS MKC,
        r.KENPO_RYOUKIN AS A1, r.KOJIN_RYOUKIN AS A2, r.DAIKOU_RYOUKIN AS A3, r.SONOTA_RYOUKIN AS A4,
        LTRIM(RTRIM(ISNULL(r.DANTAI_CD1,''))) AS OD, LTRIM(RTRIM(ISNULL(r.COURSE_CD,''))) AS OC,
        LTRIM(RTRIM(ISNULL(r1.DANTAI_CD1,''))) AS RD, LTRIM(RTRIM(ISNULL(r1.COURSE_CD,''))) AS RC,
@@ -254,14 +262,14 @@ FROM T_RYOUKIN r
 JOIN T_KENSIN s ON s.PK_SEQ = r.PK_SEQ
 LEFT JOIN T_RYOUKIN r1 ON r1.PK_SEQ = r.PK_SEQ AND r1.REN = 1
 WHERE s.F_TORIKESI = 0 AND s.D_KENSIN BETWEEN @f AND @t AND r.REN BETWEEN 2 AND 98
-  AND UPPER(LTRIM(RTRIM(r.KOMOKU_CD))) = @kc
+  AND $pick
   AND LTRIM(RTRIM(ISNULL(r.DENPYOU_BANGO,''))) = '' AND LTRIM(RTRIM(ISNULL(r.D_RYOUSYUU,''))) = ''
 ORDER BY s.D_KENSIN, s.UKE_NO_KENSA
 "@ @{ f = $dFrom; t = $dTo; kc = $kc }).Rows) {
                 $md = $(if ((T0 $m.OD) -eq '') { 'blank' } elseif ((T0 $m.OD) -eq (T0 $m.RD)) { 'own' } else { 'other' })
                 $mc = $(if ((T0 $m.OC) -eq '') { 'blank' } elseif ((T0 $m.OC) -eq (T0 $m.RC)) { 'own' } else { 'other' })
                 $nulls = (@($m.A1, $m.A2, $m.A3, $m.A4) | ForEach-Object { if ($_ -is [DBNull]) { 'N' } else { 'V' } }) -join ''
-                $list += New-Object PSObject -Property @{ MPK = [string]$m.MPK; MREN = [int]$m.MREN; SC = (T0 $m.SC); MD = $md; MC = $mc
+                $list += New-Object PSObject -Property @{ MPK = [string]$m.MPK; MREN = [int]$m.MREN; MKC = (T0 $m.MKC); BW = $borrow; SC = (T0 $m.SC); MD = $md; MC = $mc
                     SHAPE = ('追加削除 {0} / 摘要 {1} / 事業所の欄 = {2} / コースの欄 = {3} / 空の金額欄 {4}' -f (T0 $m.FAD), $(if ((T0 $m.TEK) -eq '') { '(空)' } else { '「' + (T0 $m.TEK) + '」' }), $md, $mc, $nulls) }
             }
             $cands[$kc] = $list
@@ -315,7 +323,7 @@ ORDER BY s.D_KENSIN, s.UKE_NO_KENSA
     Write-Host '=== 手本にする行 (同じオプションがもう付いている人の料金明細の行。氏名なし) ===' -ForegroundColor Cyan
     foreach ($kc in $kcAll) {
         $list = @($cands[$kc])
-        Write-Host ("  {0} {1}: 手本にできる行 {2} 行" -f $kc, $kname[$kc], $list.Count)
+        Write-Host ("  {0} {1}: 手本にできる行 {2} 行{3}" -f $kc, $kname[$kc], $list.Count, $(if ($borrowed[$kc]) { '  ★同じオプションの行がだれにも無いので、ほかの OP オプションの行の形を借ります (' + ((@($list | ForEach-Object { $_.MKC } | Sort-Object -Unique)) -join '・') + ')' } else { '' })) -ForegroundColor $(if ($borrowed[$kc]) { 'Yellow' } else { 'Gray' })
         foreach ($g in ($list | Group-Object SHAPE | Sort-Object Count -Descending)) {
             $withP = @($g.Group | Where-Object { $parent.ContainsKey(('{0}|{1}' -f $_.MPK, $kc)) }).Count
             Write-Host ("      {0}  × {1} 行 (コース {2})  検査の表に親の行: {3} 人あり" -f $g.Name, $g.Count, ((@($g.Group | ForEach-Object { $_.SC } | Sort-Object -Unique)) -join '・'), $withP)
@@ -370,18 +378,18 @@ ORDER BY s.D_KENSIN, s.UKE_NO_KENSA
                 $cExpr = $(if ($o.MODEL.MC -eq 'own') { '(SELECT t.COURSE_CD FROM T_RYOUKIN t WHERE t.PK_SEQ = @p AND t.REN = 1)' } else { 'm.COURSE_CD' })
                 $sql = @"
 INSERT INTO T_RYOUKIN (PK_SEQ, REN, KOMOKU_CD, F_ADD_DEL, KENPO_RYOUKIN, DANTAI_RYOUKIN, KOJIN_RYOUKIN, GOUKEI, TEKIYOU, DAIKOU_RYOUKIN, SONOTA_RYOUKIN, DENPYOU_BANGO, D_RYOUSYUU, DANTAI_CD1, COURSE_CD)
-SELECT @p, @r, m.KOMOKU_CD, m.F_ADD_DEL,
+SELECT @p, @r, CASE WHEN @bw = 1 THEN @kc ELSE m.KOMOKU_CD END, m.F_ADD_DEL,
        CASE WHEN m.KENPO_RYOUKIN IS NULL THEN NULL ELSE 0 END, @a,
        CASE WHEN m.KOJIN_RYOUKIN IS NULL THEN NULL ELSE 0 END, @a, m.TEKIYOU,
        CASE WHEN m.DAIKOU_RYOUKIN IS NULL THEN NULL ELSE 0 END,
        CASE WHEN m.SONOTA_RYOUKIN IS NULL THEN NULL ELSE 0 END,
        m.DENPYOU_BANGO, m.D_RYOUSYUU, $dExpr, $cExpr
 FROM T_RYOUKIN m
-WHERE m.PK_SEQ = @mp AND m.REN = @mr AND UPPER(LTRIM(RTRIM(m.KOMOKU_CD))) = @kc
+WHERE m.PK_SEQ = @mp AND m.REN = @mr AND UPPER(LTRIM(RTRIM(m.KOMOKU_CD))) = @mkc
   AND LTRIM(RTRIM(ISNULL(m.DENPYOU_BANGO,''))) = '' AND LTRIM(RTRIM(ISNULL(m.D_RYOUSYUU,''))) = ''
   AND NOT EXISTS (SELECT 1 FROM T_RYOUKIN x WHERE x.PK_SEQ = @p AND (x.REN = @r OR (x.REN BETWEEN 2 AND 98 AND UPPER(LTRIM(RTRIM(x.KOMOKU_CD))) = @kc)))
 "@
-                $n = Invoke-DbExec $conn $tran $sql @{ p = [decimal]$pk; r = [int]$o.NEWREN; a = [decimal]$o.NEWV; mp = [decimal]$o.MODEL.MPK; mr = [int]$o.MODEL.MREN; kc = [string]$o.オプションCD }
+                $n = Invoke-DbExec $conn $tran $sql @{ p = [decimal]$pk; r = [int]$o.NEWREN; a = [decimal]$o.NEWV; mp = [decimal]$o.MODEL.MPK; mr = [int]$o.MODEL.MREN; kc = [string]$o.オプションCD; mkc = [string]$o.MODEL.MKC; bw = $(if ($o.MODEL.BW) { 1 } else { 0 }) }
                 if ($n -ne 1) { throw ("行を足せませんでした (影響行数 {0}。{1} 受付 {2} / {3})。この人の分を取り消します。" -f $n, $first.受診日, $first.受付番号, $o.オプションCD) }
                 $mine += New-Object PSObject -Property @{ PK_SEQ = $pk; REN = [int]$o.NEWREN; 受診日 = $first.受診日; 受付番号 = $first.受付番号; オプションCD = $o.オプションCD; 足した団体料金 = $o.NEWV }
             }

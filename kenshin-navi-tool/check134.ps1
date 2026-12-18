@@ -1,7 +1,8 @@
 ﻿<#
   新島の受診者リスト (受付アプリの実績 CSV) と、健診ナビの予約・請求 (料金明細) が合っているかを調べる (check134.ps1)
-  使い方: 受診者リストの CSV を excel_tools フォルダに置いて、check134.bat をダブルクリック。結果 r_check134.txt がメモ帳で開きます。
-          CSV の名前に「受診者リスト」が入っていれば、いちばん新しいものを自動で使います。別の場所なら check134.bat -Csv "C:\…\xxx.csv"
+  使い方: check134.bat をダブルクリック。結果 r_check134.txt がメモ帳で開きます。
+          CSV は、excel_tools・ダウンロード・デスクトップ・ドキュメントから、名前に「受診者リスト」が入ったいちばん新しいものを自動で使います。
+          見つからないときは、ファイルを選ぶ窓が出ます。
   DBは読むだけ (SELECT のみ)。CSV も読むだけ。
   氏名は出さない: リストと健診ナビは「受付番号」で突き合わせる。結果には 受付番号・コース・事業所名 だけ出す。
 
@@ -57,9 +58,24 @@ $OPNAME = @{ 'OP0001' = '男性用血液検査セット'; 'OP0002' = '前立腺�
 
 # ---- 受診者リストを読む ----
 if ($Csv -eq '') {
-    $cand = @(Get-ChildItem -Path $Here -Filter '*.csv' -File | Where-Object { $_.Name -like '*受診者リスト*' } | Sort-Object LastWriteTime -Descending)
-    if ($cand.Count -eq 0) { throw "受診者リストの CSV が excel_tools フォルダにありません (名前に「受診者リスト」が入った .csv)。フォルダに置くか、check134.bat -Csv で場所を指定してください。" }
-    $Csv = $cand[0].FullName
+    # excel_tools → ダウンロード → デスクトップ → ドキュメント の順に、名前に「受診者リスト」が入った CSV を探す
+    $places = @($Here, (Join-Path $env:USERPROFILE 'Downloads'), [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'))
+    $cand = @()
+    foreach ($pl in $places) {
+        if ($pl -and (Test-Path $pl)) { $cand += @(Get-ChildItem -Path $pl -Filter '*.csv' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*受診者リスト*' }) }
+    }
+    $cand = @($cand | Sort-Object LastWriteTime -Descending)
+    if ($cand.Count -gt 0) { $Csv = $cand[0].FullName }
+    else {
+        # 見つからなければ、ファイルを選ぶ窓を出す
+        Add-Type -AssemblyName System.Windows.Forms
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        $dlg.Title = '受診者リストの CSV を選んでください'
+        $dlg.Filter = 'CSV (*.csv)|*.csv'
+        $dlg.InitialDirectory = (Join-Path $env:USERPROFILE 'Downloads')
+        if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { throw '受診者リストの CSV が選ばれませんでした。' }
+        $Csv = $dlg.FileName
+    }
 }
 if (-not (Test-Path $Csv)) { throw "CSV がありません: $Csv" }
 $raw = @(Import-Csv -Path $Csv -Encoding UTF8)

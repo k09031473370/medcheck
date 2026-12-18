@@ -19,7 +19,9 @@
     2. 記号とは関係なく、オプションの中身の検査に結果が入っている人数 (対応の確かめ)
     3. 事業所ごとの、請求がない金額
     4. 請求がない人の一覧
-  ★これは下調べ。何も書き換えない。
+    5. 足す行の指示の表を excel_tools\オプションを足す指示.csv に書く (氏名なし。健診ナビには書かない。書きたくないときは -NoOrder)
+       載せるのは「結果が入っている人」と「結果を別の用紙で配るオプション (-PaperCodes。初期値 OP0008 アレルギー) の人」だけ
+  ★これは下調べ。健診ナビのデータは何も書き換えない (指示の表のファイルを 1 つ書くだけ)。
 #>
 [CmdletBinding()]
 param(
@@ -29,6 +31,8 @@ param(
     [int]$MaxUke = 999,
     [string]$Map = 'F=OP0001,G=OP0004,H=OP0005,I=OP0007,J=OP0006,K=OP0008,P=OP0002,Q=OP0003,R=068689',
     [int]$MaxList = 400,
+    [string]$PaperCodes = 'OP0008',
+    [switch]$NoOrder,
     [string]$ConnFile = '\\KNSV\KenshinNavi\SQLSV\SQLServerConnect.txt',
     [string]$ConnectionString
 )
@@ -124,14 +128,14 @@ W ("  記号とオプションの対応 (★仮): {0}" -f (($LMAP.Keys | ForEach
 $WHO = "s.F_TORIKESI = 0 AND s.D_KENSIN BETWEEN @f AND @t AND ISNULL(s.UKE_NO_KENSA, 0) BETWEEN 1 AND $MaxUke"
 $conn = Open-Db
 try {
-    $rows = @((Invoke-DbQuery $conn "SELECT s.PK_SEQ AS PK, s.UKE_NO_KENSA AS UK, UPPER(LTRIM(RTRIM(ISNULL(s.COURSE_CD,'')))) AS CCD, LTRIM(RTRIM(ISNULL(d.MEISYO1,''))) AS DNM FROM T_KENSIN s LEFT JOIN M_DANTAI d ON d.DANTAI_CD1 = s.DANTAI_CD1 WHERE $WHO" @{ f = $From; t = $To }).Rows)
+    $rows = @((Invoke-DbQuery $conn "SELECT s.PK_SEQ AS PK, s.UKE_NO_KENSA AS UK, LTRIM(RTRIM(s.D_KENSIN)) AS YMD, UPPER(LTRIM(RTRIM(ISNULL(s.COURSE_CD,'')))) AS CCD, LTRIM(RTRIM(ISNULL(d.MEISYO1,''))) AS DNM FROM T_KENSIN s LEFT JOIN M_DANTAI d ON d.DANTAI_CD1 = s.DANTAI_CD1 WHERE $WHO" @{ f = $From; t = $To }).Rows)
     $krow = @((Invoke-DbQuery $conn "SELECT s.UKE_NO_KENSA AS UK, LTRIM(RTRIM(k.KOMOKU_CD)) AS KCD, MAX(CASE WHEN LTRIM(RTRIM(ISNULL(k.KEKKA,''))) <> '' THEN 1 ELSE 0 END) AS HASV FROM T_KENSIN s JOIN T_KENSA k ON k.PK_SEQ = s.PK_SEQ AND LTRIM(RTRIM(k.KOMOKU_CD)) IN ($itemLit) WHERE $WHO GROUP BY s.UKE_NO_KENSA, LTRIM(RTRIM(k.KOMOKU_CD))" @{ f = $From; t = $To }).Rows)
     $orow = @((Invoke-DbQuery $conn "SELECT s.UKE_NO_KENSA AS UK, UPPER(LTRIM(RTRIM(r.KOMOKU_CD))) AS KCD, SUM(ISNULL(r.KENPO_RYOUKIN,0) + ISNULL(r.DANTAI_RYOUKIN,0) + ISNULL(r.KOJIN_RYOUKIN,0) + ISNULL(r.DAIKOU_RYOUKIN,0)) AS AMT FROM T_KENSIN s JOIN T_RYOUKIN r ON r.PK_SEQ = s.PK_SEQ AND r.REN BETWEEN 2 AND 98 WHERE $WHO GROUP BY s.UKE_NO_KENSA, UPPER(LTRIM(RTRIM(r.KOMOKU_CD)))" @{ f = $From; t = $To }).Rows)
 }
 finally { $conn.Close() }
 
 $NAV = @{}
-foreach ($r in $rows) { $NAV[[int](N0 $r.UK)] = [pscustomobject]@{ CCD = (T0 $r.CCD); DNM = (T0 $r.DNM); Item = @{}; Bill = @{} } }
+foreach ($r in $rows) { $NAV[[int](N0 $r.UK)] = [pscustomobject]@{ CCD = (T0 $r.CCD); DNM = (T0 $r.DNM); Ymd = (T0 $r.YMD); Item = @{}; Bill = @{} } }
 foreach ($k in $krow) { $u = [int](N0 $k.UK); if ($NAV.ContainsKey($u)) { $NAV[$u].Item[(T0 $k.KCD)] = [int](N0 $k.HASV) } }
 foreach ($o in $orow) { $u = [int](N0 $o.UK); if ($NAV.ContainsKey($u)) { $NAV[$u].Bill[(T0 $o.KCD)] = (N0 $o.AMT) } }
 # その人の、そのオプションの中身の検査: 'あり' = 全部に結果 / '一部' / '空' = 枠はあるが結果なし / 'なし' = 枠もない
@@ -201,6 +205,33 @@ foreach ($g in ($missing | Group-Object No | Sort-Object { [int]$_.Name })) {
     $txt = @($g.Group | ForEach-Object { '{0} {1} (結果 {2}{3})' -f $_.L, $_.Code, $_.State, $(if ($_.Zero) { '・0 円の行あり' } else { '' }) })
     W ("      受付 {0,3}  {1,-3} {2}   {3}" -f $n, $p.CCD, $p.DNM, ($txt -join ' / '))
     $cnt++
+}
+
+# ---- 5. 指示の表 (オプションの行を足す道具が読む) ----
+W ''
+W '--- 5. 指示の表 (オプションの行を足す道具が読むファイル) ---'
+$paper = @($PaperCodes -split ',' | ForEach-Object { $_.Trim().ToUpper() } | Where-Object { $_ -ne '' })
+$ordLines = @('受診日,受付番号,オプションCD,事業所負担,メモ'); $ordSum = [decimal]0; $left = @()
+foreach ($m in ($missing | Sort-Object { $NAV[$_.No].Ymd }, No, Code)) {
+    $okRow = ($m.State -eq 'あり') -or ($m.State -eq '空' -and ($paper -contains $m.Code))
+    if ($m.Zero) { $okRow = $false }
+    if (-not $okRow) { $left += $m; continue }
+    $ordLines += ('{0},{1},{2},{3},{4}' -f $NAV[$m.No].Ymd, $m.No, $m.Code, [int]$m.Yen, ('記号 ' + $m.L + $(if ($m.State -eq '空') { ' 結果は別の用紙' } else { '' })))
+    $ordSum += [decimal]$m.Yen
+}
+W ("  載せた行: {0} 行 / {1} 円 (結果が入っている人と、結果を別の用紙で配るオプション {2} の人)" -f ($ordLines.Count - 1), (Yen $ordSum), ($paper -join '・'))
+if ($left.Count -gt 0) {
+    W ("  ★載せなかった行: {0} 行 (結果が一部・空・枠なし、または 0 円の行がもうある人。人が確かめてから)" -f $left.Count)
+    foreach ($m in $left) { W ("      受付 {0,3}  {1} {2} (結果 {3}{4})" -f $m.No, $m.L, $m.Code, $m.State, $(if ($m.Zero) { '・0 円の行あり' } else { '' })) }
+}
+if ($NoOrder) { W '  -NoOrder が付いているので、ファイルは書いていません。' }
+elseif ($ordLines.Count -le 1) { W '  載せる行がないので、ファイルは書いていません。' }
+else {
+    $ordFile = Join-Path $Here 'オプションを足す指示.csv'
+    [System.IO.File]::WriteAllLines($ordFile, [string[]]$ordLines, (New-Object System.Text.UTF8Encoding($true)))
+    W ("  書いたファイル: {0}" -f $ordFile)
+    W '  このファイルは氏名なし (受診日・受付番号・オプション・金額だけ)。健診ナビのデータには何も書いていません。'
+    W '  次: オプションの行を足す_ファイルから.bat を押す → 一覧 (プレビュー) が出たところで止めて、画面を見せてください。'
 }
 
 W ''

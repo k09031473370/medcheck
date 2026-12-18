@@ -10,11 +10,11 @@
     予約 1 件を 1 人と数える (同じ人が年に 2 回受けたら 2 人)。
   院内と巡回の分け方:
     健診ナビの予約の画面は、コースの登録 (T_COURSE1) の「健診種別」で院内と巡回を分けている。
-    この道具も健診種別で分ける。どの種別が巡回かは、受付番号から自動で決める:
-      院内の受付番号は 4 月に 1 から始まる続き番号 / 巡回の受付番号は毎日 1 から。
-      → 番号がはっきり分かれる日 (院内の番号が 500 をこえたあと) の人を見て、
-        その種別の人が「1 から始まる番号」ばかりなら巡回の種別、「続き番号」ばかりなら院内の種別。
-    種別を手で決めるとき: check132.bat 2026 -JunkaiSyubetu "12,13" -InnaiSyubetu "1,2"
+    この道具も健診種別で分ける。2026/12/18 に予約の画面の数 (4/1 院内 18・巡回 40、4/10 巡回 53) と合わせて決めた表:
+      院内 = 種別 1, 2, 4, 13, 60, 80, 90 (コースの記号が SH で始まる)
+      巡回 = 種別 10, 11, 12, 14, 65
+    表にない種別と、コースの登録がない予約は、コースの記号が SH で始まれば院内、ほかは巡回。
+    表を変えるとき: check132.bat 2026 -JunkaiSyubetu "10,11" -InnaiSyubetu "1,2"
   見るもの:
     0. 健診種別ごとの、院内・巡回の決め方
     1. 月ごとの人数 (院内・巡回)
@@ -26,8 +26,8 @@
 [CmdletBinding()]
 param(
     [int]$Year = 2026,
-    [string]$JunkaiSyubetu = '',
-    [string]$InnaiSyubetu = '',
+    [string]$JunkaiSyubetu = '10,11,12,14,65',
+    [string]$InnaiSyubetu = '1,2,4,13,60,80,90',
     [string]$ConnFile = '\\KNSV\KenshinNavi\SQLSV\SQLServerConnect.txt',
     [string]$ConnectionString
 )
@@ -68,7 +68,6 @@ W '  院内・巡回は、コースの登録の健診種別で分けています
 
 $conn = Open-Db
 try {
-    # 院内の続き番号を追うため、前の年の 4 月から読む
     $rows = @((Invoke-DbQuery $conn @"
 SELECT s.D_KENSIN AS DK,
        CASE WHEN ISNULL(s.UKE_NO_KENSA, 0) >= 1 THEN s.UKE_NO_KENSA ELSE 0 END AS UK,
@@ -81,13 +80,18 @@ FROM T_KENSIN s
 WHERE s.F_TORIKESI = 0 AND s.D_KENSIN BETWEEN @f AND @t
 GROUP BY s.D_KENSIN, CASE WHEN ISNULL(s.UKE_NO_KENSA, 0) >= 1 THEN s.UKE_NO_KENSA ELSE 0 END, c.SB, s.COURSE_CD
 ORDER BY s.D_KENSIN
-"@ @{ f = (DKey ($Year - 1) 4 1); t = (DKey $Year 12 31) }).Rows)
+"@ @{ f = (DKey $Year 1 1); t = (DKey $Year 12 31) }).Rows)
 }
 finally { $conn.Close() }
 
-# ---- 読んだ行を、日ごとにまとめる ----
-$recs = New-Object System.Collections.Generic.List[object]
-$byDay = @{}; $skipped = 0
+# ---- 種別で 院内 / 巡回 に分けて、日ごとに数える ----
+function ClassOf([string]$sbv, [string]$ccd) {
+    if ($sbv -ne '' -and $forceJ -contains $sbv) { return 'J' }
+    if ($sbv -ne '' -and $forceI -contains $sbv) { return 'I' }
+    if ($ccd.StartsWith('SH')) { return 'I' } else { return 'J' }
+}
+$cntI = @{}; $cntJ = @{}; $resI = @{}; $resJ = @{}; $skipped = 0; $byPrefix = 0
+$sbTot = @{}; $sbCourse = @{}; $sbShYes = @{}; $sbShNo = @{}; $sbUkeI = @{}; $sbUkeJ = @{}
 foreach ($r in $rows) {
     $raw = $r.DK
     if ($raw -is [datetime]) { $dt = [datetime]$raw }
@@ -95,83 +99,18 @@ foreach ($r in $rows) {
         $dt = [datetime]::MinValue
         if (-not [datetime]::TryParse(([string]$raw).Trim(), [ref]$dt)) { $skipped += [int]$r.N; continue }
     }
+    if ($dt.Year -ne $Year) { $skipped += [int]$r.N; continue }
     $key = DKey $dt.Year $dt.Month $dt.Day
-    $uk = [int]$r.UK
-    $recs.Add([pscustomobject]@{ Key = $key; InYear = ($dt.Year -eq $Year); UK = $uk; SB = [string]$r.SB; CCD = [string]$r.CCD; N = [int]$r.N })
-    if ($uk -ge 1) {
-        if (-not $byDay.ContainsKey($key)) { $byDay[$key] = @{} }
-        Inc $byDay[$key] $uk ([int]$r.N)
-    }
-}
-
-# ---- 受付番号から、その日の番号ごとに 院内 / 巡回 を見分ける (種別を決めるための材料) ----
-#   heur[日][番号] = 'I' (院内) / 'J' (巡回) / 'X' (どちらとも言えない)。clearDay[日] = 番号がはっきり分かれる日
-$heur = @{}; $clearDay = @{}
-$prevMax = 0; $curFy = -1
-foreach ($key in ($byDay.Keys | Sort-Object)) {
-    $p = $key.Split('/'); $ky = [int]$p[0]; $km = [int]$p[1]
-    $fy = $(if ($km -ge 4) { $ky } else { $ky - 1 })
-    if ($fy -ne $curFy) { $prevMax = 0; $curFy = $fy }
-    $h = $byDay[$key]
-    $nums = @($h.Keys | Sort-Object)
-    $lowNums = @($nums | Where-Object { $_ -le $prevMax })
-    $highNums = @($nums | Where-Object { $_ -gt $prevMax })
-    $lowIsJun = ($lowNums.Count -gt 0 -and [int]$lowNums[0] -le 5)
-    $runEnd = 0
-    if ($nums.Count -gt 0 -and [int]$nums[0] -le 5) {
-        $runEnd = [int]$nums[0]
-        foreach ($n in $nums) { if (([int]$n - $runEnd) -le 5) { $runEnd = [int]$n } else { break } }
-    }
-    $crossing = ($lowIsJun -and $runEnd -gt $prevMax)
-    $res = @{}
-    foreach ($n in $lowNums) { $res[$n] = $(if ($lowIsJun) { 'J' } else { 'X' }) }
-    $newMax = $prevMax
-    foreach ($n in $highNums) {
-        if ($crossing -and [int]$n -le $runEnd) { $res[$n] = 'X' }
-        elseif ($prevMax -eq 0) { $res[$n] = 'X'; if ([int]$n -gt $newMax) { $newMax = [int]$n } }
-        else { $res[$n] = 'I'; if ([int]$n -gt $newMax) { $newMax = [int]$n } }
-    }
-    $heur[$key] = $res
-    $clearDay[$key] = ($prevMax -ge 500 -and -not $crossing)
-    $prevMax = $newMax
-}
-
-# ---- 種別ごとに、院内か巡回かを決める ----
-$voteI = @{}; $voteJ = @{}; $sbTot = @{}; $sbCourse = @{}
-foreach ($x in $recs) {
-    if ($x.InYear) {
-        Inc $sbTot $x.SB $x.N
-        if (-not $sbCourse.ContainsKey($x.SB)) { $sbCourse[$x.SB] = @{} }
-        Inc $sbCourse[$x.SB] $x.CCD $x.N
-    }
-    if ($x.UK -lt 1 -or -not $clearDay[$x.Key]) { continue }
-    $v = $heur[$x.Key][$x.UK]
-    if ($v -eq 'I') { Inc $voteI $x.SB $x.N } elseif ($v -eq 'J') { Inc $voteJ $x.SB $x.N }
-}
-$sbClass = @{}; $sbWhy = @{}
-foreach ($sb in @(@($sbTot.Keys) + @($voteI.Keys) + @($voteJ.Keys) | Sort-Object -Unique)) {
-    $vi = Val $voteI $sb; $vj = Val $voteJ $sb
-    if ($sb -eq '') { continue }
-    if ($forceJ -contains $sb) { $sbClass[$sb] = 'J'; $sbWhy[$sb] = '手で指定' }
-    elseif ($forceI -contains $sb) { $sbClass[$sb] = 'I'; $sbWhy[$sb] = '手で指定' }
-    elseif (($vi + $vj) -eq 0) { $sbWhy[$sb] = '材料なし → 受付番号で 1 人ずつ分ける' }
-    elseif ($vj -gt $vi) { $sbClass[$sb] = 'J'; $sbWhy[$sb] = $(if ($vi * 5 -gt $vj) { '★まざっている (多いほうにした)' } else { '受付番号から' }) }
-    else { $sbClass[$sb] = 'I'; $sbWhy[$sb] = $(if ($vj * 5 -gt $vi) { '★まざっている (多いほうにした)' } else { '受付番号から' }) }
-}
-
-# ---- 日ごとの数 ----
-$cntI = @{}; $cntJ = @{}; $resI = @{}; $resJ = @{}; $byNumber = 0
-foreach ($x in $recs) {
-    if (-not $x.InYear) { continue }
-    $cls = ''
-    if ($sbClass.ContainsKey($x.SB)) { $cls = $sbClass[$x.SB] }
-    else {
-        $cls = 'I'
-        if ($x.UK -ge 1 -and $heur[$x.Key][$x.UK] -eq 'J') { $cls = 'J' }
-        $byNumber += $x.N
-    }
-    if ($x.UK -ge 1) { if ($cls -eq 'J') { Inc $cntJ $x.Key $x.N } else { Inc $cntI $x.Key $x.N } }
-    else { if ($cls -eq 'J') { Inc $resJ $x.Key $x.N } else { Inc $resI $x.Key $x.N } }
+    $uk = [int]$r.UK; $n = [int]$r.N; $sbv = [string]$r.SB; $ccd = [string]$r.CCD
+    $cls = ClassOf $sbv $ccd
+    if ($sbv -eq '' -or -not (($forceJ -contains $sbv) -or ($forceI -contains $sbv))) { $byPrefix += $n }
+    Inc $sbTot $sbv $n
+    if (-not $sbCourse.ContainsKey($sbv)) { $sbCourse[$sbv] = @{} }
+    Inc $sbCourse[$sbv] $ccd $n
+    if ($ccd.StartsWith('SH')) { Inc $sbShYes $sbv $n } else { Inc $sbShNo $sbv $n }
+    if ($uk -ge 1000) { Inc $sbUkeI $sbv $n } elseif ($uk -ge 1) { Inc $sbUkeJ $sbv $n }
+    if ($uk -ge 1) { if ($cls -eq 'J') { Inc $cntJ $key $n } else { Inc $cntI $key $n } }
+    else { if ($cls -eq 'J') { Inc $resJ $key $n } else { Inc $resI $key $n } }
 }
 $yearI = 0; $yearJ = 0; $yearY = 0; $daysI = 0; $daysJ = 0; $maxI = 0
 foreach ($k in $cntI.Keys) { $yearI += $cntI[$k]; if ($cntI[$k] -gt 0) { $daysI++ }; if ($cntI[$k] -gt $maxI) { $maxI = $cntI[$k] } }
@@ -184,16 +123,20 @@ W ("  {0} 年の合計: 院内 {1} 人 ({2} 日) / 巡回 {3} 人 ({4} 日) / �
 # ---- 0. 種別 ----
 W ''
 W '--- 0. 健診種別ごとの、院内・巡回の決め方 ---'
-W '  材料 = 番号がはっきり分かれる日の人数 (続き番号の人 / 1 から始まる番号の人)。前の年の 4 月からの分も入れています。'
+W '  確かめの材料 = コースの記号が SH で始まる件数 / 受付番号が 4 けた (院内の続き番号) の人数。'
 foreach ($sb in ($sbTot.Keys | Sort-Object { if ($_ -match '^\d+$') { [int]$_ } else { 99999 } }, { $_ })) {
     $top = @($sbCourse[$sb].GetEnumerator() | Sort-Object -Property Value -Descending | Select-Object -First 5 | ForEach-Object { '{0} {1}' -f $(if ($_.Key -eq '') { '(コースなし)' } else { $_.Key }), $_.Value })
     $name = $(if ($sb -eq '') { '(コースの登録なし)' } else { '種別 ' + $sb })
-    $cl = $(if ($sbClass.ContainsKey($sb)) { if ($sbClass[$sb] -eq 'J') { '巡回' } else { '院内' } } else { '番号で' })
-    $why = $(if ($sb -eq '') { '受付番号で 1 人ずつ分ける' } else { $sbWhy[$sb] })
-    W ("  {0,-12} → {1}   {2} 年 {3,6} 件 / 材料: 続き番号 {4,6} 人・1 から {5,5} 人 / {6}" -f $name, $cl, $Year, (Num $sbTot[$sb]), (Num (Val $voteI $sb)), (Num (Val $voteJ $sb)), $why)
+    if ($sb -ne '' -and $forceJ -contains $sb) { $cl = '巡回'; $why = '決めた表' }
+    elseif ($sb -ne '' -and $forceI -contains $sb) { $cl = '院内'; $why = '決めた表' }
+    else { $cl = 'コースごと'; $why = '★表にない種別。コースの記号が SH なら院内、ほかは巡回' }
+    $mark = ''
+    if ($cl -eq '巡回' -and (Val $sbShYes $sb) -gt 0) { $mark = ' ★SH のコースがまざっている' }
+    if ($cl -eq '院内' -and (Val $sbShNo $sb) -gt 0) { $mark = ' ★SH でないコースがまざっている' }
+    W ("  {0,-12} → {1}   {2,6} 件 / SH のコース {3,5} 件・ほか {4,5} 件 / 受付番号 4 けた {5,5} 人・3 けたまで {6,5} 人 / {7}{8}" -f $name, $cl, (Num $sbTot[$sb]), (Num (Val $sbShYes $sb)), (Num (Val $sbShNo $sb)), (Num (Val $sbUkeI $sb)), (Num (Val $sbUkeJ $sb)), $why, $mark)
     W ("                 多いコース: {0}" -f ($top -join ' / '))
 }
-if ($byNumber -gt 0) { W ("  ※種別で決められず、受付番号で分けた予約: {0} 件" -f (Num $byNumber)) }
+if ($byPrefix -gt 0) { W ("  ※表にない種別で、コースの記号で分けた予約: {0} 件" -f (Num $byPrefix)) }
 
 # ---- 1. 月ごと ----
 W ''
@@ -274,9 +217,9 @@ for ($i = 0; $i -lt $futY.Count; $i += 6) { W ('      ' + (($futY[$i..([math]::M
 W ''
 W '=== 読み方 ==='
 W '  受診者は、受付番号が付いている人です。受付をしないで結果だけ入れた人がいると、数に入りません。'
-W '  0 で、種別ごとの「院内 / 巡回」が合っているかを見てください。★まざっている、と出た種別は要注意です。'
+W '  0 で、種別ごとの「院内 / 巡回」が合っているかを見てください。★が付いた種別は要注意です。'
 W '  健診ナビの予約の画面 (院内・巡回の「予」) と比べるときは、受診者 + 予約だけ の数で比べます。'
-W '  種別を手で決めるとき: check132.bat 2026 -JunkaiSyubetu "巡回の種別,…" -InnaiSyubetu "院内の種別,…"'
+W '  種別の表を変えるとき: check132.bat 2026 -JunkaiSyubetu "巡回の種別,…" -InnaiSyubetu "院内の種別,…"'
 W '  5 の「前の日」は、取消にしていないのに受付番号がない予約です (来なかった人、または受付をしていない人)。'
 W '  ★氏名は出していません。このまま貼って大丈夫です。'
 

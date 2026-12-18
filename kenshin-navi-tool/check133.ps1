@@ -125,6 +125,26 @@ ORDER BY s.D_KENSIN, s.UKE_NO_KENSA
         W ("  [{0}] 入り {1,3} 人 / 一部 {2,3} 人 / 空 {3,3} 人 / 行なし {4,3} 人" -f $d, (Cnt $mine 'Kuk' '入り'), (Cnt $mine 'Kuk' '一部'), (Cnt $mine 'Kuk' '空'), (Cnt $mine 'Kuk' '行なし'))
     }
 
+    # ---- 3-2. くくり判定が空の行 ----
+    $kbad = @($people | Where-Object { $_.Kuk -eq '一部' -or $_.Kuk -eq '空' })
+    W ("  くくり判定に空の行がある人: {0} 人" -f $kbad.Count)
+    if ($kbad.Count -gt 0) {
+        $kr = @((Invoke-DbQuery $conn @"
+SELECT s.D_KENSIN AS DK, s.UKE_NO_KENSA AS UK, UPPER(LTRIM(RTRIM(ISNULL(s.COURSE_CD,'')))) AS CCD, LTRIM(RTRIM(ISNULL(d.MEISYO1,''))) AS DNM,
+       $CD AS KCD, LTRIM(RTRIM(ISNULL(m.MEISYO1,''))) AS KNM,
+       CASE WHEN LTRIM(RTRIM(ISNULL(k.KEKKA,''))) = '' THEN 0 ELSE 1 END AS HASV
+FROM T_KENSIN s
+     LEFT JOIN M_DANTAI d ON d.DANTAI_CD1 = s.DANTAI_CD1
+     JOIN T_KENSA k ON k.PK_SEQ = s.PK_SEQ AND $CD LIKE '600%' AND $HK = ''
+     LEFT JOIN (SELECT LTRIM(RTRIM(KOMOKU_CD)) AS KOMOKU_CD, MAX(MEISYO1) AS MEISYO1 FROM T_KOMOKU GROUP BY LTRIM(RTRIM(KOMOKU_CD))) m ON m.KOMOKU_CD = $CD
+WHERE $WHO
+ORDER BY s.D_KENSIN, s.UKE_NO_KENSA, k.KOMOKU_CD
+"@ @{ f = $From; t = $To }).Rows)
+        foreach ($x in $kr) {
+            W ("      {0} 受付 {1,3}  {2,-4} 空のくくり: {3} {4}  (結果の欄 {5})  {6}" -f (T0 $x.DK), (N0 $x.UK), (T0 $x.CCD), (T0 $x.KCD), (T0 $x.KNM), $(if ((N0 $x.HASV) -eq 1) { '入り' } else { '空' }), (T0 $x.DNM))
+        }
+    }
+
     # ---- 4. コースごと ----
     W ''
     W '--- 4. コースごとの人数 ---'

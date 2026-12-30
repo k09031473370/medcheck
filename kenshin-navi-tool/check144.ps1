@@ -48,7 +48,7 @@ function Sec([string]$title, [scriptblock]$block) {
     W ''; W $title
     try { & $block } catch { W ("  ★この部分は読めませんでした: {0}" -f $_.Exception.Message) }
 }
-function Q([string]$sql, $prm) { return @((Invoke-DbQuery $conn $sql $prm).Rows) }
+function Q([string]$sql, $prm) { $arr = @((Invoke-DbQuery $conn $sql $prm).Rows); return ,$arr }
 function Safe([string]$name) { return ($name -match '^[A-Za-z0-9_]+$') }
 $BigRows = 300000
 function RowsOf([string]$name) { $x = @($script:tables | Where-Object { (T0 $_.T) -eq $name }); if ($x.Count -gt 0) { return [long](N0 $x[0].N) } else { return [long]0 } }
@@ -68,9 +68,11 @@ try {
             $d = $dir.Trim()
             if (-not (Test-Path $d)) { W ("  {0}: 見えません" -f $d); continue }
             $exes = @(Get-ChildItem -Path $d -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object Name)
-            W ("  {0}: exe {1} 個" -f $d, $exes.Count)
+            W ("  {0}: exe {1} 個{2}" -f $d, $exes.Count, $(if ($d -ne (($ExeDirs -split ',')[0]).Trim()) { ' (★だけ表示)' } else { '' }))
+            $first = ($d -eq (($ExeDirs -split ',')[0]).Trim())
             foreach ($e in $exes) {
                 $mark = $(if ($e.Name -match '協会|けんぽ|変換|R7|R8|R9|請求|資格') { '★' } else { '  ' })
+                if (-not $first -and $mark -ne '★') { continue }
                 W ("    {0} {1,-44} {2}  版 {3}" -f $mark, $e.Name, $e.LastWriteTime.ToString('yyyy/MM/dd'), $e.VersionInfo.FileVersion)
             }
         }
@@ -158,9 +160,9 @@ try {
 
     Sec '--- 6. 協会けんぽのコースと、喀痰・肥満度・便潜血の枠 ---' {
         $cs = Q "SELECT LTRIM(RTRIM(ISNULL(c.COURSE_CD,''))) AS CC, MAX(LTRIM(RTRIM(ISNULL(c.MEISYO,'')))) AS NM, MAX(LTRIM(RTRIM(ISNULL(CONVERT(nvarchar(20), c.KENSIN_SYUBETU),'')))) AS SB, COUNT(*) AS DN FROM T_COURSE1 c WHERE c.MEISYO LIKE @w GROUP BY LTRIM(RTRIM(ISNULL(c.COURSE_CD,''))) ORDER BY 1" @{ w = ('%' + $KyokaiWord + '%') }
-        function CodesLike([string]$w) { $x = @(Q "SELECT UPPER(LTRIM(RTRIM(KOMOKU_CD))) AS KC FROM T_KOMOKU WHERE MEISYO1 LIKE @w" @{ w = $w } | ForEach-Object { T0 $_.KC } | Where-Object { $_ -match '^[A-Z0-9_\-]+$' }); if ($x.Count -eq 0) { return "'__NONE__'" } else { return ("'" + ($x -join "','") + "'") } }
+        function CodesLike([string]$w) { $q0 = Q "SELECT UPPER(LTRIM(RTRIM(KOMOKU_CD))) AS KC FROM T_KOMOKU WHERE MEISYO1 LIKE @w" @{ w = $w }; $x = @($q0 | ForEach-Object { T0 $_.KC } | Where-Object { $_ -match '^[A-Z0-9_\-]+$' }); if ($x.Count -eq 0) { return "'__NONE__'" } else { return ("'" + ($x -join "','") + "'") } }
         $inKT = CodesLike '%喀痰%'; $inHM = CodesLike '%肥満度%'; $inBN = CodesLike '%便%潜血%'
-        $use = Q ("SELECT LTRIM(RTRIM(ISNULL(s.COURSE_CD,''))) AS CC, COUNT(*) AS N, SUM(CASE WHEN EXISTS (SELECT 1 FROM T_KENSA k WHERE k.PK_SEQ = s.PK_SEQ AND UPPER(LTRIM(RTRIM(k.KOMOKU_CD))) IN (" + $inKT + ")) THEN 1 ELSE 0 END) AS KT, SUM(CASE WHEN EXISTS (SELECT 1 FROM T_KENSA k WHERE k.PK_SEQ = s.PK_SEQ AND UPPER(LTRIM(RTRIM(k.KOMOKU_CD))) IN (" + $inHM + ")) THEN 1 ELSE 0 END) AS HM, SUM(CASE WHEN EXISTS (SELECT 1 FROM T_KENSA k WHERE k.PK_SEQ = s.PK_SEQ AND UPPER(LTRIM(RTRIM(k.KOMOKU_CD))) IN (" + $inBN + ")) THEN 1 ELSE 0 END) AS BN FROM T_KENSIN s WHERE s.F_TORIKESI = 0 AND s.D_KENSIN BETWEEN @f AND @t AND EXISTS (SELECT 1 FROM T_COURSE1 c WHERE c.COURSE_CD = s.COURSE_CD AND c.DANTAI_CD1 = s.DANTAI_CD1 AND c.MEISYO LIKE @w) GROUP BY LTRIM(RTRIM(ISNULL(s.COURSE_CD,'')))") @{ f = $yearAgo; t = $today; w = ('%' + $KyokaiWord + '%') }
+        $use = Q ("SELECT x.CC, COUNT(*) AS N, SUM(x.KT) AS KT, SUM(x.HM) AS HM, SUM(x.BN) AS BN FROM (SELECT LTRIM(RTRIM(ISNULL(s.COURSE_CD,''))) AS CC, CASE WHEN EXISTS (SELECT 1 FROM T_KENSA k WHERE k.PK_SEQ = s.PK_SEQ AND UPPER(LTRIM(RTRIM(k.KOMOKU_CD))) IN (" + $inKT + ")) THEN 1 ELSE 0 END AS KT, CASE WHEN EXISTS (SELECT 1 FROM T_KENSA k WHERE k.PK_SEQ = s.PK_SEQ AND UPPER(LTRIM(RTRIM(k.KOMOKU_CD))) IN (" + $inHM + ")) THEN 1 ELSE 0 END AS HM, CASE WHEN EXISTS (SELECT 1 FROM T_KENSA k WHERE k.PK_SEQ = s.PK_SEQ AND UPPER(LTRIM(RTRIM(k.KOMOKU_CD))) IN (" + $inBN + ")) THEN 1 ELSE 0 END AS BN FROM T_KENSIN s WHERE s.F_TORIKESI = 0 AND s.D_KENSIN BETWEEN @f AND @t AND EXISTS (SELECT 1 FROM T_COURSE1 c WHERE c.COURSE_CD = s.COURSE_CD AND c.DANTAI_CD1 = s.DANTAI_CD1 AND c.MEISYO LIKE @w)) x GROUP BY x.CC") @{ f = $yearAgo; t = $today; w = ('%' + $KyokaiWord + '%') }
         W ("  名前に「{0}」を含むコース {1} 種類 (直近 1 年の受診者数と、その中で枠を持つ人数)" -f $KyokaiWord, $cs.Count)
         W '    コース      種別  登録団体数  受診者   喀痰の枠  肥満度の枠  便潜血の枠   名前'
         foreach ($c in $cs) {
@@ -169,16 +171,43 @@ try {
             W ("    {0,-10} {1,-4} {2,8} {3,8} {4,9} {5,10} {6,10}   {7}" -f (T0 $c.CC), (T0 $c.SB), [long](N0 $c.DN), [long](N0 $u[0].N), [long](N0 $u[0].KT), [long](N0 $u[0].HM), [long](N0 $u[0].BN), (T0 $c.NM))
         }
         W ("  (直近 1 年に受診者がいないコース {0} 種類は省きました)" -f @($cs | Where-Object { $cc = T0 $_.CC; @($use | Where-Object { (T0 $_.CC) -eq $cc }).Count -eq 0 }).Count)
-        try {
-            $hk = Q "SELECT * FROM M_KOMOKU_HENKAN_R8" $null
-            $csv2 = Join-Path $OutDir ("協会けんぽ_項目の対応表_R8_" + $stamp + ".csv")
-            $cn2 = @($hk[0].Table.Columns | ForEach-Object { $_.ColumnName })
-            $hk | Select-Object $cn2 | Export-Csv -Path $csv2 -NoTypeInformation -Encoding UTF8
-            W ("  M_KOMOKU_HENKAN_R8: {0} 行を保存: out\{1} (マスタ。個人情報なし)" -f $hk.Count, (Split-Path -Leaf $csv2))
-            W ("      列: {0}" -f ($cn2 -join ', '))
-        } catch { W ("  M_KOMOKU_HENKAN_R8: 読めません ({0})" -f $_.Exception.Message) }
-        $like = @($script:tables | Where-Object { (T0 $_.T) -match 'HENKAN|KYOKAI|KENPO|T_KEKKA|M_KOJIN|SEIKYU|SIKAKU|R7|R8' })
+        foreach ($tn in @('M_HENKAN_KOMOKU', 'M_KYOKAI_KOMOKU', 'M_JLAC10', 'M_XML_KOMOKU_R6', 'M_XML_CD_R6', 'M_KENPO_SYUBETU', 'T_KEN_SYUBETU')) {
+            try {
+                $hk = Q ("SELECT * FROM [" + $tn + "]") $null
+                if ($hk.Count -eq 0) { W ("  {0}: 0 行" -f $tn); continue }
+                $cn2 = @($hk[0].Table.Columns | ForEach-Object { $_.ColumnName })
+                $csv2 = Join-Path $OutDir ($tn + "_" + $stamp + ".csv")
+                $hk | Select-Object $cn2 | Export-Csv -Path $csv2 -NoTypeInformation -Encoding UTF8
+                W ("  {0}: {1} 行を保存: out\{2} (マスタ。個人情報なし)  列: {3}" -f $tn, $hk.Count, (Split-Path -Leaf $csv2), ($cn2 -join ', '))
+            } catch { W ("  {0}: 読めません" -f $tn) }
+        }
+        $like = @($script:tables | Where-Object { (T0 $_.T) -match 'HENKAN|KYOKAI|KENPO|T_KEKKA|T_KANJA|M_KOJIN|SEIKYU|SIKAKU|XML|R6|R7|R8' })
         W ("  協会けんぽの出力に関係しそうなテーブル: {0}" -f ((@($like | ForEach-Object { ((T0 $_.T) + '(' + [long](N0 $_.N) + ')') })) -join ', '))
+    }
+
+    Sec '--- 7. 協会けんぽ用の入力の表 (T_KANJA_G・T_KEKKA_G) と請求の表の形 ---' {
+        foreach ($tn in @('T_KANJA_G', 'T_KEKKA_G', 'T_SEIKYU1', 'T_SEIKYU2', 'T_SEIKYU3', 'T_RYOUKIN_XML', 'M_HENKAN_KOMOKU', 'M_KYOKAI_KOMOKU')) {
+            $cl = Q "SELECT COLUMN_NAME AS C, DATA_TYPE AS DT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @t ORDER BY ORDINAL_POSITION" @{ t = $tn }
+            W ("  {0} ({1} 行, {2} 列): {3}" -f $tn, (RowsOf $tn), $cl.Count, ((@($cl | ForEach-Object { T0 $_.C })) -join ', '))
+        }
+        try {
+            $kg = Q "SELECT COUNT(*) AS N, MIN(CONVERT(nvarchar(30), KEN_YMD)) AS A, MAX(CONVERT(nvarchar(30), KEN_YMD)) AS B FROM T_KANJA_G" $null
+            W ("  T_KANJA_G の受診日 (KEN_YMD): {0} 〜 {1}  ({2} 行)" -f (T0 $kg[0].A), (T0 $kg[0].B), [long](N0 $kg[0].N))
+        } catch { W '  T_KANJA_G の受診日の幅: 読めません (列名が違うようです)' }
+        try {
+            $kn = Q "SELECT TOP 40 CONVERT(nvarchar(30), KOMOKU_NO) AS K, COUNT(*) AS N FROM T_KEKKA_G GROUP BY CONVERT(nvarchar(30), KOMOKU_NO) ORDER BY 2 DESC" $null
+            $kd = Q "SELECT COUNT(DISTINCT CONVERT(nvarchar(30), KOMOKU_NO)) AS D FROM T_KEKKA_G" $null
+            W ("  T_KEKKA_G の項目番号 (KOMOKU_NO) の種類: {0}。多い順 40: {1}" -f [long](N0 $kd[0].D), ((@($kn | ForEach-Object { (T0 $_.K) })) -join ' '))
+        } catch { W '  T_KEKKA_G の項目番号: 読めません (列名が違うようです)' }
+    }
+    Sec '--- 8. 健診ナビのフォルダで、名前に 協会・変換・R8・KYOKAI・HENKAN を含むファイル (名前だけ。開きません) ---' {
+        foreach ($dir in ($ExeDirs -split ',')) {
+            $d = $dir.Trim()
+            if (-not (Test-Path $d)) { continue }
+            $fs = @(Get-ChildItem -Path $d -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -notmatch '^\.(exe|dll|pdb|xml|config|manifest)$' -and $_.Name -match '協会|けんぽ|変換|R8|R9|KYOKAI|HENKAN|KPNC|MPNC|HLE-' } | Sort-Object FullName | Select-Object -First 80)
+            W ("  {0}: {1} 個 (多いときは 80 個まで)" -f $d, $fs.Count)
+            foreach ($f in $fs) { W ("    {0}  {1}  {2:N0} バイト" -f $f.LastWriteTime.ToString('yyyy/MM/dd'), $f.FullName.Substring($d.Length), $f.Length) }
+        }
     }
 }
 finally { $conn.Close() }

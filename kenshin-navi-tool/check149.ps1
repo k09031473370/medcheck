@@ -61,7 +61,7 @@ Sec ("--- 1. 直近 {0} 分に作られた・書き換えられたファイル -
     $n = 0
     foreach ($sp in $spots) {
         if (-not (Test-Path $sp.P)) { continue }
-        $fs = @(Get-ChildItem -Path $sp.P -File -Recurse:$sp.R -ErrorAction SilentlyContinue | Where-Object { ($_.LastWriteTime -ge $since -or $_.CreationTime -ge $since) -and $_.Name -notmatch '^r_check' })
+        $rec = [bool]$sp.R; $fs = @(Get-ChildItem -Path $sp.P -File -Recurse:$rec -ErrorAction SilentlyContinue | Where-Object { ($_.LastWriteTime -ge $since -or $_.CreationTime -ge $since) -and $_.Name -notmatch '^r_check' })
         foreach ($f in ($fs | Sort-Object LastWriteTime | Select-Object -First 40)) { W ("    {0}  {1,10:N0} バイト  {2}" -f $f.LastWriteTime.ToString('HH:mm:ss'), $f.Length, $f.FullName); $n++ }
     }
     # ドライブの直下も見る (D: E: など)

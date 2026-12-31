@@ -29,13 +29,13 @@ W '  ★氏名・番号・検査値の中身は出していません (形と数�
 $list = @()
 if ($File -ne '') { $list = @(Get-Item $File) }
 else {
-    foreach ($r in ($Roots -split ',')) { $rt = $r.Trim(); if (Test-Path $rt) { $list += @(Get-ChildItem -Path $rt -Recurse -File -Filter 'KPNC*.TXT' -ErrorAction SilentlyContinue) } }
+    foreach ($r in ($Roots -split ',')) { $rt = $r.Trim(); if (Test-Path $rt) { $list += @(Get-ChildItem -Path $rt -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(KPNC|KNPC).*\.TXT$' }) } }
     if ($list.Count -eq 0 -and (Test-Path 'C:\KPNC.TXT')) { $list = @(Get-Item 'C:\KPNC.TXT') }
-    foreach ($x in @(Get-ChildItem -Path 'C:\' -File -Filter 'KPNC*.TXT' -ErrorAction SilentlyContinue)) { if (@($list | Where-Object { $_.FullName -eq $x.FullName }).Count -eq 0) { $list += $x } }
+    foreach ($x in @(Get-ChildItem -Path 'C:\' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(KPNC|KNPC).*\.TXT$' })) { if (@($list | Where-Object { $_.FullName -eq $x.FullName }).Count -eq 0) { $list += $x } }
 }
 $list = @($list | Sort-Object LastWriteTime -Descending)
 W ''
-W ("--- 1. 見つかった KPNC ファイル {0} 個 (新しい順) ---" -f $list.Count)
+W ("--- 1. 見つかった KPNC / KNPC ファイル {0} 個 (新しい順) ---" -f $list.Count)
 foreach ($f in ($list | Select-Object -First 30)) { W ("    {0}  {1,10:N0} バイト  {2}" -f $f.LastWriteTime.ToString('yyyy/MM/dd HH:mm'), $f.Length, $f.FullName) }
 if ($list.Count -eq 0) { W '  見つかりません。-File で場所を指定してください。'; Save-Out; return }
 
